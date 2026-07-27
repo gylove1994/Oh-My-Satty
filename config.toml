@@ -113,6 +113,23 @@ fallback = [
     # add or remove as needed - more fonts may make satty slower
 ]
 
+# OCR via GLM-OCR layout_parsing (Oh-My-Satty). Leave unset to keep the feature inert;
+# the OCR dialog will tell you which keys to set. There is no default localhost URL.
+#
+# Self-hosted example (Zhipu-compatible layout_parsing endpoint):
+# [ocr]
+# mode = "selfhosted"
+# api-url = "http://YOUR-HOST:PORT/v1/layout_parsing"
+# # api-key = ""          # optional, if your local gateway requires it
+# # timeout = 60          # seconds; default 60 when omitted after configuring OCR
+#
+# Zhipu MaaS example:
+# [ocr]
+# mode = "maas"
+# api-url = "https://open.bigmodel.cn/api/paas/v4/layout_parsing"
+# api-key = "YOUR_ZHIPU_API_KEY"
+# # timeout = 60
+
 # Custom colours for the colour palette
 [color-palette]
 # These will be shown in the toolbar for quick selection

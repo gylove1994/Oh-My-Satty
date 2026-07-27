@@ -16,15 +16,19 @@ use std::{fs, io};
 use gtk::prelude::*;
 
 use relm4::gtk::gdk::{DisplayManager, Key, ModifierType, Texture};
-use relm4::{Component, ComponentParts, ComponentSender, RelmWidgetExt, gtk};
+use relm4::{
+    Component, ComponentController, ComponentParts, ComponentSender, Controller, RelmWidgetExt, gtk,
+};
 
 use crate::configuration::{APP_CONFIG, Action};
 use crate::femtovg_area::FemtoVGArea;
 use crate::ime::pango_adapter::spans_from_pango_attrs;
 use crate::math::Vec2D;
 use crate::notification::log_result;
+use crate::ocr::{ReqwestHttpClient, validate_ocr_settings};
 use crate::style::Style;
 use crate::tools::{Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::ui::ocr_dialog::{OcrDialog, OcrDialogInput, OcrDialogOutput, OcrDialogState};
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -46,6 +50,15 @@ pub enum SketchBoardInput {
     Exit,
     ScaleFactorChanged,
     Output(SketchBoardOutput),
+    OcrDialogClosed,
+}
+
+#[derive(Debug)]
+pub enum SketchBoardCommandOutput {
+    OcrFinished {
+        generation: u64,
+        result: Result<String, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +290,9 @@ pub struct SketchBoard {
     style: Style,
     im_context: gtk::IMMulticontext,
     last_saved_filepath: RefCell<Option<String>>,
+    ocr_dialog: Option<Controller<OcrDialog>>,
+    ocr_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    ocr_generation: u64,
 }
 
 impl SketchBoard {
@@ -880,6 +896,7 @@ impl SketchBoard {
             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
+            ToolbarEvent::Ocr => self.handle_ocr(sender),
             /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
                 sender
                     .output_sender()
@@ -887,6 +904,124 @@ impl SketchBoard {
                 ToolUpdateResult::Unmodified
             }*/
         }
+    }
+
+    fn handle_ocr(&mut self, sender: ComponentSender<Self>) -> ToolUpdateResult {
+        // Cancel any previous in-flight request.
+        if let Some(cancel) = self.ocr_cancel.take() {
+            let _ = cancel.send(());
+        }
+
+        self.ocr_generation = self.ocr_generation.wrapping_add(1);
+        let generation = self.ocr_generation;
+
+        let parent = self.renderer.toplevel_window();
+        let dialog =
+            OcrDialog::builder()
+                .launch(())
+                .forward(sender.input_sender(), |msg| match msg {
+                    OcrDialogOutput::Closed => SketchBoardInput::OcrDialogClosed,
+                });
+
+        if let Some(parent) = parent.as_ref() {
+            dialog.widget().set_transient_for(Some(parent));
+        }
+
+        let validated = validate_ocr_settings(APP_CONFIG.read().ocr());
+        match validated {
+            Err(err) => {
+                dialog
+                    .sender()
+                    .emit(OcrDialogInput::SetState(OcrDialogState::Error(
+                        err.to_string(),
+                    )));
+                dialog.widget().present();
+                self.ocr_dialog = Some(dialog);
+            }
+            Ok(settings) => {
+                dialog
+                    .sender()
+                    .emit(OcrDialogInput::SetState(OcrDialogState::Loading));
+
+                let image = self.renderer.background_image();
+                let png_bytes = match image.save_to_bufferv("png", &Vec::new()) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        dialog
+                            .sender()
+                            .emit(OcrDialogInput::SetState(OcrDialogState::Error(format!(
+                                "Failed to encode screenshot: {e}"
+                            ))));
+                        dialog.widget().present();
+                        self.ocr_dialog = Some(dialog);
+                        return ToolUpdateResult::Unmodified;
+                    }
+                };
+
+                dialog.widget().present();
+
+                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+                self.ocr_cancel = Some(cancel_tx);
+                self.ocr_dialog = Some(dialog);
+
+                sender.oneshot_command(async move {
+                    let http = ReqwestHttpClient::new();
+                    let cancel = async move {
+                        let _ = cancel_rx.await;
+                    };
+                    let result = crate::ocr::recognize(&png_bytes, &settings, &http, cancel)
+                        .await
+                        .map_err(|e| e.to_string());
+                    SketchBoardCommandOutput::OcrFinished { generation, result }
+                });
+            }
+        }
+
+        ToolUpdateResult::Unmodified
+    }
+
+    fn handle_ocr_finished(
+        &mut self,
+        generation: u64,
+        result: Result<String, String>,
+    ) -> ToolUpdateResult {
+        if generation != self.ocr_generation {
+            return ToolUpdateResult::Unmodified;
+        }
+        self.ocr_cancel = None;
+
+        let Some(dialog) = self.ocr_dialog.as_ref() else {
+            return ToolUpdateResult::Unmodified;
+        };
+
+        match result {
+            Ok(text) => {
+                let content = if text.is_empty() { String::new() } else { text };
+                dialog
+                    .sender()
+                    .emit(OcrDialogInput::SetState(OcrDialogState::Text(content)));
+            }
+            Err(message) => {
+                if message.contains("cancelled") {
+                    // User closed the dialog; do not surface cancellation as a failure.
+                    return ToolUpdateResult::Unmodified;
+                }
+                dialog
+                    .sender()
+                    .emit(OcrDialogInput::SetState(OcrDialogState::Error(message)));
+            }
+        }
+        ToolUpdateResult::Unmodified
+    }
+
+    fn handle_ocr_dialog_closed(&mut self) -> ToolUpdateResult {
+        if let Some(cancel) = self.ocr_cancel.take() {
+            let _ = cancel.send(());
+        }
+        if let Some(dialog) = self.ocr_dialog.take() {
+            dialog.widget().close();
+        }
+        ToolUpdateResult::Unmodified
     }
 
     fn handle_text_commit(
@@ -967,7 +1102,7 @@ impl SketchBoard {
 
 #[relm4::component(pub)]
 impl Component for SketchBoard {
-    type CommandOutput = ();
+    type CommandOutput = SketchBoardCommandOutput;
     type Input = SketchBoardInput;
     type Output = SketchBoardOutput;
     type Init = Pixbuf;
@@ -1310,6 +1445,7 @@ impl Component for SketchBoard {
                 self.renderer.resize(0, 0);
                 ToolUpdateResult::Redraw
             }
+            SketchBoardInput::OcrDialogClosed => self.handle_ocr_dialog_closed(),
             SketchBoardInput::Output(output) => {
                 sender.output_sender().emit(output);
                 ToolUpdateResult::Unmodified
@@ -1339,6 +1475,19 @@ impl Component for SketchBoard {
         };
     }
 
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        match message {
+            SketchBoardCommandOutput::OcrFinished { generation, result } => {
+                let _ = self.handle_ocr_finished(generation, result);
+            }
+        }
+    }
+
     fn init(
         image: Self::Init,
         root: Self::Root,
@@ -1358,6 +1507,9 @@ impl Component for SketchBoard {
             tools,
             im_context,
             last_saved_filepath: RefCell::new(None),
+            ocr_dialog: None,
+            ocr_cancel: None,
+            ocr_generation: 0,
         };
 
         let area = &mut model.renderer;

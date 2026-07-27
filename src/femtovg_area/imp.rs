@@ -42,7 +42,7 @@ pub struct FemtoVGArea {
 }
 
 pub struct FemtoVgAreaMut {
-    background_image: Pixbuf,
+    pub(crate) background_image: Pixbuf,
     background_image_id: Option<femtovg::ImageId>,
     transparent_background_id: Option<femtovg::ImageId>,
     active_tool: Rc<RefCell<dyn Tool>>,
