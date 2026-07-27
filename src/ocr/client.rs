@@ -138,7 +138,45 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ocr::http::{HttpResponse, TransportError};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
+
+    type FakeHandler =
+        Box<dyn FnMut(HttpRequest) -> Result<HttpResponse, TransportError> + Send>;
+
+    struct FakeTransport {
+        handler: Arc<Mutex<FakeHandler>>,
+    }
+
+    impl FakeTransport {
+        fn new<F>(f: F) -> Self
+        where
+            F: FnMut(HttpRequest) -> Result<HttpResponse, TransportError> + Send + 'static,
+        {
+            Self {
+                handler: Arc::new(Mutex::new(Box::new(f))),
+            }
+        }
+    }
+
+    impl HttpTransport for FakeTransport {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            let mut guard = self.handler.lock().expect("fake transport lock");
+            (guard)(request)
+        }
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        // Minimal valid 1x1 PNG
+        vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00,
+            0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08,
+            0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00, 0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xFE,
+            0xD4, 0xEF, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ]
+    }
 
     #[test]
     fn not_configured_when_settings_empty() {
@@ -191,4 +229,47 @@ mod tests {
         assert_eq!(resolved.timeout, Duration::from_secs(30));
         assert_eq!(resolved.model, "glm-ocr");
     }
+
+    #[tokio::test]
+    async fn success_layout_details_to_plain_text() {
+        let transport = FakeTransport::new(|req| {
+            assert!(req.url.contains("layout_parsing") || req.url.contains("glmocr"));
+            assert!(
+                req.headers
+                    .iter()
+                    .any(|(k, v)| k == "Authorization" && v.starts_with("Bearer "))
+            );
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["model"], "glm-ocr");
+            let file = body["file"].as_str().unwrap();
+            assert!(file.starts_with("data:image/png;base64,"));
+
+            let response = serde_json::json!({
+                "md_results": "# Title\n\nignored when layout_details present",
+                "layout_details": [[
+                    {"index": 1, "label": "text", "content": "Second line"},
+                    {"index": 0, "label": "title", "content": "First line"},
+                    {"index": 2, "label": "figure", "content": ""},
+                ]]
+            });
+            Ok(HttpResponse {
+                status: 200,
+                body: serde_json::to_vec(&response).unwrap(),
+            })
+        });
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Maas),
+            api_url: Some("https://example.test/api/paas/v4/layout_parsing".into()),
+            api_key: Some("test-key".into()),
+            timeout: Some(Duration::from_secs(5)),
+            model: None,
+        };
+
+        let text = recognize_text(&tiny_png(), &settings, &transport)
+            .await
+            .expect("success");
+        assert_eq!(text, "First line\nSecond line");
+    }
+
 }
