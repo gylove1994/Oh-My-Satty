@@ -15,6 +15,7 @@ use thiserror::Error;
 use xdg::{BaseDirectories, BaseDirectoriesError};
 
 use crate::{
+    ocr::{OcrMode, OcrSettings},
     style::Color,
     tools::{Highlighters, Tools},
 };
@@ -72,6 +73,7 @@ pub struct Configuration {
     input_scale: Option<f32>,
     title: Option<String>,
     app_id: Option<String>,
+    ocr: OcrSettings,
 }
 
 pub struct Keybinds {
@@ -457,6 +459,9 @@ impl Configuration {
             if let Some(v) = file.keybinds {
                 self.keybinds.merge(v);
             }
+            if let Some(v) = file.ocr {
+                self.ocr.merge(v);
+            }
         }
 
         // overwrite with all specified values from command line
@@ -718,6 +723,10 @@ impl Configuration {
     pub fn app_id(&self) -> Option<&String> {
         self.app_id.as_ref()
     }
+
+    pub fn ocr(&self) -> &OcrSettings {
+        &self.ocr
+    }
 }
 
 impl Default for Configuration {
@@ -757,6 +766,33 @@ impl Default for Configuration {
             input_scale: None,
             title: None,
             app_id: None,
+            ocr: OcrSettings::default(),
+        }
+    }
+}
+
+impl OcrSettings {
+    fn merge(&mut self, file: OcrFile) {
+        if let Some(mode) = file.mode {
+            self.mode = OcrMode::parse(&mode);
+            if self.mode.is_none() {
+                eprintln!(
+                    "Warning: Invalid [ocr] mode '{}'. Expected \"selfhosted\" or \"maas\".",
+                    mode
+                );
+            }
+        }
+        if let Some(v) = file.api_url {
+            self.api_url = Some(v);
+        }
+        if let Some(v) = file.api_key {
+            self.api_key = Some(v);
+        }
+        if let Some(v) = file.timeout {
+            self.timeout_secs = Some(v);
+        }
+        if let Some(v) = file.model {
+            self.model = Some(v);
         }
     }
 }
@@ -783,6 +819,17 @@ struct ConfigurationFile {
     color_palette: Option<ColorPaletteFile>,
     font: Option<FontFile>,
     keybinds: Option<KeybindsFile>,
+    ocr: Option<OcrFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct OcrFile {
+    mode: Option<String>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    timeout: Option<u64>,
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]

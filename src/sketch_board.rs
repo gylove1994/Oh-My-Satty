@@ -21,10 +21,14 @@ use relm4::{Component, ComponentParts, ComponentSender, RelmWidgetExt, gtk};
 use crate::configuration::{APP_CONFIG, Action};
 use crate::femtovg_area::FemtoVGArea;
 use crate::ime::pango_adapter::spans_from_pango_attrs;
-use crate::math::Vec2D;
+use crate::math::{self, Vec2D};
 use crate::notification::log_result;
+use crate::ocr::{
+    OcrError, PixelCrop, ReqwestTransport, encode_ocr_png, recognize, validate_configured,
+};
 use crate::style::Style;
-use crate::tools::{Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::tools::{CropTool, Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::ui::ocr_dialog::OcrDialogWidgets;
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -46,6 +50,7 @@ pub enum SketchBoardInput {
     Exit,
     ScaleFactorChanged,
     Output(SketchBoardOutput),
+    OcrDialogClosed,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +282,10 @@ pub struct SketchBoard {
     style: Style,
     im_context: gtk::IMMulticontext,
     last_saved_filepath: RefCell<Option<String>>,
+    /// Original screenshot pixels (annotations ignored for OCR).
+    original_image: Pixbuf,
+    /// Non-modal OCR dialog; `Some` while open (also gates ignore-retrigger).
+    ocr_dialog: Option<Rc<OcrDialogWidgets>>,
 }
 
 impl SketchBoard {
@@ -880,13 +889,154 @@ impl SketchBoard {
             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
-            /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
-                sender
-                    .output_sender()
-                    .emit(SketchBoardOutput::DimensionsUpdate(Some(dimensions)));
+            ToolbarEvent::Ocr => {
+                self.handle_ocr(sender);
                 ToolUpdateResult::Unmodified
-            }*/
+            } /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
+                  sender
+                      .output_sender()
+                      .emit(SketchBoardOutput::DimensionsUpdate(Some(dimensions)));
+                  ToolUpdateResult::Unmodified
+              }*/
         }
+    }
+
+    /// Start OCR. Retriggers are ignored while the dialog is open.
+    fn handle_ocr(&mut self, sender: ComponentSender<Self>) {
+        if self.ocr_dialog.is_some() {
+            // Ignore retrigger while dialog open (toolbar / shortcut).
+            return;
+        }
+
+        let parent = self.renderer.toplevel_window();
+        let dialog = OcrDialogWidgets::present(parent.as_ref());
+        dialog.set_loading();
+
+        {
+            let sender = sender.clone();
+            dialog.window.connect_close_request(move |_| {
+                sender.input(SketchBoardInput::OcrDialogClosed);
+                gtk::glib::Propagation::Proceed
+            });
+        }
+
+        self.ocr_dialog = Some(dialog);
+
+        let settings = APP_CONFIG.read().ocr().clone();
+        if let Err(err) = validate_configured(&settings) {
+            self.handle_ocr_finished(Err(err.to_string()));
+            return;
+        }
+
+        let original_image = self.original_image.clone();
+        let crop_tool = self.tools.get_crop_tool();
+
+        // Defer encode/send to an idle callback so crop is re-read immediately
+        // before HTTP prep — not frozen solely at the toolbar click instant.
+        let sender_for_idle = sender.clone();
+        gtk::glib::idle_add_local_once(move || {
+            let png = match Self::png_bytes_for_ocr_now(&original_image, &crop_tool) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    sender_for_idle.oneshot_command(async move { Err(err.to_string()) });
+                    return;
+                }
+            };
+
+            sender_for_idle.spawn_oneshot_command(move || {
+                recognize(&settings, &png, &ReqwestTransport).map_err(|e| e.to_string())
+            });
+        });
+    }
+
+    /// Re-read the active crop and encode original pixels for OCR.
+    fn png_bytes_for_ocr_now(
+        original_image: &Pixbuf,
+        crop_tool: &Rc<RefCell<CropTool>>,
+    ) -> Result<Vec<u8>, OcrError> {
+        let (width, height, rgba) = Self::pixbuf_to_rgba(original_image)?;
+        let crop = {
+            let tool = crop_tool.borrow();
+            Self::active_pixel_crop(&tool, width, height)
+        };
+        encode_ocr_png(&rgba, width, height, crop)
+    }
+
+    fn active_pixel_crop(crop_tool: &CropTool, width: u32, height: u32) -> Option<PixelCrop> {
+        let crop = crop_tool.get_crop()?;
+        let bounds = (Vec2D::zero(), Vec2D::new(width as f32, height as f32));
+        let (pos, size) =
+            math::rect_round(math::rect_ensure_in_bounds(crop.get_rectangle(), bounds));
+        if size.is_zero() {
+            return None;
+        }
+        Some(PixelCrop {
+            x: pos.x.max(0.0) as u32,
+            y: pos.y.max(0.0) as u32,
+            width: size.x.max(0.0) as u32,
+            height: size.y.max(0.0) as u32,
+        })
+    }
+
+    fn pixbuf_to_rgba(pixbuf: &Pixbuf) -> Result<(u32, u32, Vec<u8>), OcrError> {
+        let pixbuf = if pixbuf.has_alpha() {
+            pixbuf.clone()
+        } else {
+            pixbuf
+                .add_alpha(false, 0, 0, 0)
+                .map_err(|e| OcrError::Image(format!("failed to add alpha channel: {e}")))?
+        };
+
+        let width = pixbuf.width() as u32;
+        let height = pixbuf.height() as u32;
+        if width == 0 || height == 0 {
+            return Err(OcrError::Image(
+                "original image has zero width or height".to_string(),
+            ));
+        }
+
+        let stride = pixbuf.rowstride() as usize;
+        let pixels = pixbuf
+            .pixel_bytes()
+            .ok_or_else(|| OcrError::Image("original image has no pixel data".to_string()))?;
+        let row_bytes = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| OcrError::Image("image dimensions overflow".to_string()))?;
+
+        let mut rgba = Vec::with_capacity(
+            (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| OcrError::Image("image dimensions overflow".to_string()))?,
+        );
+
+        for y in 0..height as usize {
+            let start = y * stride;
+            let end = start + row_bytes;
+            if end > pixels.len() {
+                return Err(OcrError::Image(
+                    "pixel buffer shorter than expected for rowstride".to_string(),
+                ));
+            }
+            rgba.extend_from_slice(&pixels[start..end]);
+        }
+
+        Ok((width, height, rgba))
+    }
+
+    fn handle_ocr_finished(&mut self, result: Result<String, String>) {
+        let Some(dialog) = self.ocr_dialog.as_ref() else {
+            // Dialog closed before the result arrived — discard late result.
+            return;
+        };
+        match result {
+            Ok(text) => dialog.set_text(&text),
+            Err(err) => dialog.set_error(&err),
+        }
+    }
+
+    fn handle_ocr_dialog_closed(&mut self) {
+        self.ocr_dialog = None;
     }
 
     fn handle_text_commit(
@@ -967,7 +1117,7 @@ impl SketchBoard {
 
 #[relm4::component(pub)]
 impl Component for SketchBoard {
-    type CommandOutput = ();
+    type CommandOutput = Result<String, String>;
     type Input = SketchBoardInput;
     type Output = SketchBoardOutput;
     type Init = Pixbuf;
@@ -1314,6 +1464,10 @@ impl Component for SketchBoard {
                 sender.output_sender().emit(output);
                 ToolUpdateResult::Unmodified
             }
+            SketchBoardInput::OcrDialogClosed => {
+                self.handle_ocr_dialog_closed();
+                ToolUpdateResult::Unmodified
+            }
         };
 
         let editing = self.active_tool.borrow().active();
@@ -1339,6 +1493,15 @@ impl Component for SketchBoard {
         };
     }
 
+    fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _sender: ComponentSender<Self>,
+        _root: &Self::Root,
+    ) {
+        self.handle_ocr_finished(message);
+    }
+
     fn init(
         image: Self::Init,
         root: Self::Root,
@@ -1358,6 +1521,8 @@ impl Component for SketchBoard {
             tools,
             im_context,
             last_saved_filepath: RefCell::new(None),
+            original_image: image.clone(),
+            ocr_dialog: None,
         };
 
         let area = &mut model.renderer;

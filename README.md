@@ -275,6 +275,25 @@ custom = [
     # "#008000",
     # add or remove as needed
 ]
+
+# OCR text extraction via GLM-OCR HTTP (optional, in-process). (NEXTRELEASE)
+# Effective defaults are unset/empty — leave this section commented until you configure a service.
+# When unset, the OCR toolbar action opens a dialog explaining which keys to set.
+# With an active crop, only that region of the original screenshot is sent (annotations ignored).
+#
+# Self-hosted example:
+# [ocr]
+# mode = "selfhosted"
+# api-url = "http://127.0.0.1:5002/glmocr/parse"
+# # api-key is optional for many local deployments
+# timeout = 60
+#
+# Zhipu MaaS example:
+# [ocr]
+# mode = "maas"
+# api-url = "https://open.bigmodel.cn/api/paas/v4/layout_parsing"
+# api-key = "your-api-key"
+# timeout = 60
 ```
 
 ### Command Line

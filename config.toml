@@ -135,3 +135,22 @@ custom = [
     # "#008000",
     # add or remove as needed
 ]
+
+# OCR text extraction via GLM-OCR HTTP (optional, in-process). (NEXTRELEASE)
+# Effective defaults are unset/empty — leave this section commented until you configure a service.
+# Satty will not guess a localhost URL; the OCR toolbar action shows which keys to set when unset.
+#
+# Self-hosted example:
+# [ocr]
+# mode = "selfhosted"
+# api-url = "http://127.0.0.1:5002/glmocr/parse"
+# # api-key is optional for many local deployments
+# timeout = 60
+# # model = "glm-ocr"
+#
+# Zhipu MaaS example:
+# [ocr]
+# mode = "maas"
+# api-url = "https://open.bigmodel.cn/api/paas/v4/layout_parsing"
+# api-key = "your-zhipu-api-key"
+# timeout = 60
