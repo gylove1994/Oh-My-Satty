@@ -272,4 +272,97 @@ mod tests {
         assert_eq!(text, "First line\nSecond line");
     }
 
+    #[tokio::test]
+    async fn maps_http_error_status() {
+        let transport = FakeTransport::new(|_req| {
+            Err(TransportError::Http {
+                status: 503,
+                body: "service unavailable".into(),
+            })
+        });
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:9/glmocr/parse".into()),
+            api_key: Some("x".into()),
+            timeout: None,
+            model: None,
+        };
+
+        let err = recognize_text(&tiny_png(), &settings, &transport)
+            .await
+            .unwrap_err();
+        match err {
+            OcrError::Http { status, message } => {
+                assert_eq!(status, 503);
+                assert!(message.contains("service unavailable"));
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn maps_api_error_json_body() {
+        let transport = FakeTransport::new(|_req| {
+            Err(TransportError::Http {
+                status: 401,
+                body: r#"{"error":{"message":"Invalid API key","code":"401"}}"#.into(),
+            })
+        });
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Maas),
+            api_url: Some("https://example.test/layout_parsing".into()),
+            api_key: Some("bad".into()),
+            timeout: None,
+            model: None,
+        };
+
+        let err = recognize_text(&tiny_png(), &settings, &transport)
+            .await
+            .unwrap_err();
+        assert_eq!(err, OcrError::Api("Invalid API key".into()));
+    }
+
+    #[tokio::test]
+    async fn maps_network_failure() {
+        let transport = FakeTransport::new(|_req| {
+            Err(TransportError::Network("connection refused".into()))
+        });
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:9/glmocr/parse".into()),
+            api_key: None,
+            timeout: None,
+            model: None,
+        };
+
+        let err = recognize_text(&tiny_png(), &settings, &transport)
+            .await
+            .unwrap_err();
+        match err {
+            OcrError::Network(msg) => assert!(msg.contains("connection refused")),
+            other => panic!("expected Network, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn maps_timeout() {
+        let transport = FakeTransport::new(|_req| Err(TransportError::Timeout));
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:9/glmocr/parse".into()),
+            api_key: None,
+            timeout: Some(Duration::from_millis(1)),
+            model: None,
+        };
+
+        let err = recognize_text(&tiny_png(), &settings, &transport)
+            .await
+            .unwrap_err();
+        assert_eq!(err, OcrError::Timeout);
+        assert!(err.dialog_message().to_lowercase().contains("timed out"));
+    }
 }
