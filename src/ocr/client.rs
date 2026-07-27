@@ -51,13 +51,13 @@ pub fn validate_configuration(settings: &OcrSettings) -> Result<(), OcrError> {
              (mode = \"selfhosted\")."
                 .to_string(),
         )),
-        Some(OcrMode::Maas) if api_url.is_none() || api_key.is_none() => Err(
-            OcrError::NotConfigured(
+        Some(OcrMode::Maas) if api_url.is_none() || api_key.is_none() => {
+            Err(OcrError::NotConfigured(
                 "OCR is not configured. Set the [ocr] keys api-url and api-key in config.toml \
                  (mode = \"maas\")."
                     .to_string(),
-            ),
-        ),
+            ))
+        }
         Some(OcrMode::SelfHosted) | Some(OcrMode::Maas) => Ok(()),
     }
 }
@@ -69,9 +69,7 @@ mod tests {
     #[test]
     fn rejects_empty_settings_as_not_configured_naming_ocr_keys() {
         let err = validate_configuration(&OcrSettings::default()).unwrap_err();
-        let message = match err {
-            OcrError::NotConfigured(message) => message,
-        };
+        let OcrError::NotConfigured(message) = err;
 
         assert!(
             message.contains("[ocr]"),

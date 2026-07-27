@@ -6,7 +6,10 @@ use relm4::gtk::{self, prelude::*};
 ///
 /// The window is transient for `parent` when provided, but never modal so
 /// annotation can continue while the dialog is open.
-pub fn create_ocr_dialog(parent: Option<&impl IsA<gtk::Window>>, initial_text: &str) -> gtk::Window {
+pub fn create_ocr_dialog(
+    parent: Option<&impl IsA<gtk::Window>>,
+    initial_text: &str,
+) -> gtk::Window {
     let dialog = gtk::Window::builder()
         .title("OCR")
         .modal(false)
