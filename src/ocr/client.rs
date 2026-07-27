@@ -104,17 +104,45 @@ where
     }
 }
 
+/// Wire format selected from mode + URL path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WireFormat {
+    /// Zhipu MaaS / glmocr HTTP: `{model, file: data-url}`.
+    LayoutParsing,
+    /// Local Ollama: `POST /api/generate` with `{model, prompt, images, stream}`.
+    OllamaGenerate,
+}
+
+fn wire_format(settings: &ResolvedOcrSettings) -> WireFormat {
+    if settings.api_url.contains("/api/generate") {
+        WireFormat::OllamaGenerate
+    } else {
+        WireFormat::LayoutParsing
+    }
+}
+
+const OLLAMA_OCR_PROMPT: &str = "请识别图中全部文字，按阅读顺序输出纯文本，不要解释。";
+
 fn build_request(
     image_png: &[u8],
     settings: &ResolvedOcrSettings,
 ) -> Result<HttpRequest, OcrError> {
     let b64 = BASE64.encode(image_png);
-    let file = format!("data:image/png;base64,{b64}");
-
-    let body = serde_json::json!({
-        "model": settings.model,
-        "file": file,
-    });
+    let body = match wire_format(settings) {
+        WireFormat::LayoutParsing => {
+            let file = format!("data:image/png;base64,{b64}");
+            serde_json::json!({
+                "model": settings.model,
+                "file": file,
+            })
+        }
+        WireFormat::OllamaGenerate => serde_json::json!({
+            "model": settings.model,
+            "prompt": OLLAMA_OCR_PROMPT,
+            "images": [b64],
+            "stream": false,
+        }),
+    };
     let body_bytes = serde_json::to_vec(&body)
         .map_err(|e| OcrError::Encode(format!("request JSON encode failed: {e}")))?;
 
@@ -317,6 +345,40 @@ mod tests {
             .await
             .expect("success");
         assert_eq!(text, "First line\nSecond line");
+    }
+
+    #[tokio::test]
+    async fn success_ollama_generate_to_plain_text() {
+        let transport = FakeTransport::new(|req| {
+            assert!(req.url.contains("/api/generate"));
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["model"], "glm-ocr:latest");
+            assert_eq!(body["stream"], false);
+            assert!(body["prompt"].as_str().unwrap().contains("文字"));
+            let images = body["images"].as_array().unwrap();
+            assert_eq!(images.len(), 1);
+            assert!(!images[0].as_str().unwrap().is_empty());
+            assert!(body.get("file").is_none());
+
+            Ok(HttpResponse {
+                status: 200,
+                body: br#"{"model":"glm-ocr:latest","response":"hello from ollama","done":true}"#
+                    .to_vec(),
+            })
+        });
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:11434/api/generate".into()),
+            api_key: None,
+            timeout: Some(Duration::from_secs(5)),
+            model: Some("glm-ocr:latest".into()),
+        };
+
+        let text = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
+            .await
+            .expect("success");
+        assert_eq!(text, "hello from ollama");
     }
 
     #[tokio::test]

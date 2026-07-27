@@ -4,6 +4,8 @@ Satty is a screenshot annotation tool inspired by [Swappy](https://github.com/jt
 
 ![](assets/usage.gif)
 
+![OCR dialog extracting text from the capture](assets/ocr.png)
+
 Satty has been created to provide the following improvements over existing screenshot annotation tools:
 
 - very simple and easy to understand toolset (like Swappy)
@@ -11,6 +13,7 @@ Satty has been created to provide the following improvements over existing scree
 - extremely smooth rendering thanks to HW acceleration (OpenGL)
 - working on wlroots based compositors (Sway, Hyprland, River, ...)
 - minimal, modern looking UI, thanks to GTK and Adwaita
+- optional GLM-OCR text extraction from the capture (or active crop) <sup>NEXTRELEASE</sup>
 - be a playground for new features (post window selection, post paint editing, ...)
 
 ## Install
@@ -96,6 +99,16 @@ Default single-key shortcuts:
 - <kbd>m</kbd>: Numbered Marker tool
 - <kbd>u</kbd>: Blur tool
 - <kbd>g</kbd>: Highlight tool
+- <kbd>o</kbd>: Run OCR (action, not a tool) <sup>NEXTRELEASE</sup>
+
+### OCR <sup>NEXTRELEASE</sup>
+
+Press <kbd>o</kbd> (configurable via `[keybinds].ocr`) to extract text from the original screenshot. If a crop is active, only the cropped region is sent. Results open in a dialog where you can edit and **Copy**.
+
+Configure the GLM-OCR backend under `[ocr]` in `config.toml` (see below). Leave the section unset to get in-dialog setup guidance. Modes:
+
+- `selfhosted` — local GLM-OCR endpoint; `api-key` optional
+- `maas` — cloud API (e.g. Zhipu); `api-url` + `api-key` required
 
 ### Tool Modifiers and Keys
 
@@ -237,10 +250,18 @@ ocr = "o"
 # dialog can guide you; there is no guessed default localhost URL in code.
 # [ocr]
 # mode = "selfhosted" # or "maas"
-# api-url = "http://127.0.0.1:5002/glmocr/parse" # required when enabling OCR
+# # Local Ollama (glm-ocr): /api/generate uses Ollama wire format.
+# api-url = "http://127.0.0.1:11434/api/generate"
+# model = "glm-ocr:latest"
+# # Or Zhipu-compatible self-hosted layout_parsing:
+# # api-url = "http://127.0.0.1:5002/glmocr/parse"
+# # model = "glm-ocr"
+# # MaaS (Zhipu open platform):
+# # mode = "maas"
+# # api-url = "https://open.bigmodel.cn/api/paas/v4/layout_parsing"
+# # model = "glm-ocr"
 # api-key = "" # required for maas; optional for selfhosted
-# timeout = 60 # seconds
-# model = "glm-ocr"
+# timeout = 120 # seconds
 
 # Font to use for text annotations
 [font]

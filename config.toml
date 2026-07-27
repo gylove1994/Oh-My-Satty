@@ -119,10 +119,14 @@ fallback = [
 # guide you; there is no guessed default localhost URL in code.
 # [ocr]
 # mode = "selfhosted" # or "maas"
-# api-url = "http://127.0.0.1:5002/glmocr/parse" # required when enabling OCR
+# # Local Ollama (glm-ocr): use /api/generate — Satty sends Ollama wire format.
+# api-url = "http://127.0.0.1:11434/api/generate"
+# model = "glm-ocr:latest"
+# # Or Zhipu-compatible self-hosted / MaaS layout_parsing:
+# # api-url = "http://127.0.0.1:5002/glmocr/parse"
+# # model = "glm-ocr"
 # api-key = "" # required for maas; optional for selfhosted
-# timeout = 60 # seconds
-# model = "glm-ocr"
+# timeout = 120 # seconds (local OCR can be slow on first load)
 
 # Custom colours for the colour palette
 [color-palette]

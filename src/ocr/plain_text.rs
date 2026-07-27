@@ -2,10 +2,11 @@ use serde_json::Value;
 
 use super::error::OcrError;
 
-/// Build reading-order plain text from a GLM-OCR layout parsing response.
+/// Build reading-order plain text from a GLM-OCR HTTP response body.
 ///
-/// Prefers concatenating textual region `content` from `layout_details` in order.
-/// Falls back to `md_results` when layout details are absent.
+/// Supports:
+/// - Zhipu / self-hosted layout parsing (`layout_details` / `md_results`)
+/// - Ollama `/api/generate` (`response`)
 pub fn plain_text_from_layout_response(body: &[u8]) -> Result<String, OcrError> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|e| OcrError::InvalidResponse(format!("JSON decode failed: {e}")))?;
@@ -22,8 +23,13 @@ pub fn plain_text_from_layout_response(body: &[u8]) -> Result<String, OcrError> 
         return Ok(md.to_string());
     }
 
+    // Ollama generate / chat-style completion payload.
+    if let Some(text) = value.get("response").and_then(|v| v.as_str()) {
+        return Ok(text.to_string());
+    }
+
     Err(OcrError::InvalidResponse(
-        "response contained neither layout_details nor md_results".into(),
+        "response contained neither layout_details, md_results, nor response".into(),
     ))
 }
 
@@ -34,10 +40,19 @@ fn api_error_from_value(value: &Value) -> Option<String> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .or_else(|| {
+            // Ollama often returns `{"error":"…"}` as a string.
+            value
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
             // Some error payloads use top-level message without success fields.
-            let has_layout = value.get("layout_details").is_some();
-            let has_md = value.get("md_results").is_some();
-            if has_layout || has_md {
+            let has_success_fields = value.get("layout_details").is_some()
+                || value.get("md_results").is_some()
+                || value.get("response").is_some();
+            if has_success_fields {
                 None
             } else {
                 value

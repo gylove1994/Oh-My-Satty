@@ -904,8 +904,9 @@ impl SketchBoard {
             return ToolUpdateResult::Unmodified;
         }
 
+        let parent = self.renderer.toplevel_window();
         let controller = OcrDialog::builder()
-            .launch(OcrDialogInit::Pending)
+            .launch(OcrDialogInit::Pending { parent })
             .forward(sender.input_sender(), |_| SketchBoardInput::OcrDialogClosed);
         let dialog_sender = controller.sender().clone();
         self.ocr_dialog = Some(controller);

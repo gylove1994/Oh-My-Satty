@@ -10,11 +10,13 @@ use tokio::sync::oneshot;
 use crate::configuration::APP_CONFIG;
 use crate::ocr::{OcrError, OcrSettings, ReqwestTransport, recognize_text};
 
-#[derive(Debug)]
 pub enum OcrDialogInit {
     /// Open in loading state; recognition starts when [`OcrDialogInput::Start`] arrives
     /// (after the caller re-reads crop / encodes PNG).
-    Pending,
+    Pending {
+        /// Parent annotation window so compositors (e.g. niri) treat this as a dialog and float it.
+        parent: Option<gtk::Window>,
+    },
 }
 
 #[derive(Debug)]
@@ -175,7 +177,10 @@ impl Component for OcrDialog {
         let widgets = view_output!();
 
         match init {
-            OcrDialogInit::Pending => {
+            OcrDialogInit::Pending { parent } => {
+                if let Some(parent) = parent {
+                    root.set_transient_for(Some(&parent));
+                }
                 // Fast path: show not-configured guidance immediately without waiting for encode.
                 let settings = APP_CONFIG.read().ocr().clone();
                 if let Err(err) = crate::ocr::resolve_settings(&settings) {
@@ -183,6 +188,9 @@ impl Component for OcrDialog {
                 }
             }
         }
+
+        // Register with GtkApplication so Wayland app_id matches the main window.
+        relm4::main_application().add_window(&root);
 
         sync_body_widgets(&widgets, &model.body);
         root.present();
