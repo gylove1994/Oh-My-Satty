@@ -275,6 +275,15 @@ custom = [
     # "#008000",
     # add or remove as needed
 ]
+
+# GLM-OCR text extraction (NEXTRELEASE). Leave unset/empty until you configure a service.
+# Effective defaults are empty so Satty does not guess a local URL.
+# [ocr]
+# mode = "selfhosted" # or "maas"
+# api-url = "http://127.0.0.1:8080/v1/layout_parsing"
+# api-key = "" # required for mode = "maas"
+# timeout = 60 # seconds
+# model = "glm-ocr"
 ```
 
 ### Command Line
