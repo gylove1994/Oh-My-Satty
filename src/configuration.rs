@@ -15,6 +15,7 @@ use thiserror::Error;
 use xdg::{BaseDirectories, BaseDirectoriesError};
 
 use crate::{
+    ocr::{OcrMode, OcrSettings},
     style::Color,
     tools::{Highlighters, Tools},
 };
@@ -72,6 +73,46 @@ pub struct Configuration {
     input_scale: Option<f32>,
     title: Option<String>,
     app_id: Option<String>,
+    ocr: OcrConfiguration,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OcrConfiguration {
+    mode: Option<OcrMode>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    timeout_secs: Option<u64>,
+    model: Option<String>,
+}
+
+impl OcrConfiguration {
+    pub fn settings(&self) -> OcrSettings {
+        OcrSettings {
+            mode: self.mode.unwrap_or(OcrMode::SelfHosted),
+            api_url: self.api_url.clone(),
+            api_key: self.api_key.clone(),
+            timeout: self.timeout_secs.map(std::time::Duration::from_secs),
+            model: self.model.clone(),
+        }
+    }
+
+    fn merge(&mut self, file: OcrFile) {
+        if let Some(v) = file.mode {
+            self.mode = Some(v);
+        }
+        if let Some(v) = file.api_url {
+            self.api_url = Some(v);
+        }
+        if let Some(v) = file.api_key {
+            self.api_key = Some(v);
+        }
+        if let Some(v) = file.timeout {
+            self.timeout_secs = Some(v);
+        }
+        if let Some(v) = file.model {
+            self.model = Some(v);
+        }
+    }
 }
 
 pub struct Keybinds {
@@ -457,6 +498,9 @@ impl Configuration {
             if let Some(v) = file.keybinds {
                 self.keybinds.merge(v);
             }
+            if let Some(v) = file.ocr {
+                self.ocr.merge(v);
+            }
         }
 
         // overwrite with all specified values from command line
@@ -718,6 +762,10 @@ impl Configuration {
     pub fn app_id(&self) -> Option<&String> {
         self.app_id.as_ref()
     }
+
+    pub fn ocr(&self) -> &OcrConfiguration {
+        &self.ocr
+    }
 }
 
 impl Default for Configuration {
@@ -757,6 +805,7 @@ impl Default for Configuration {
             input_scale: None,
             title: None,
             app_id: None,
+            ocr: OcrConfiguration::default(),
         }
     }
 }
@@ -783,6 +832,34 @@ struct ConfigurationFile {
     color_palette: Option<ColorPaletteFile>,
     font: Option<FontFile>,
     keybinds: Option<KeybindsFile>,
+    ocr: Option<OcrFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct OcrFile {
+    mode: Option<OcrMode>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    timeout: Option<u64>,
+    model: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for OcrMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "selfhosted" => Ok(OcrMode::SelfHosted),
+            "maas" => Ok(OcrMode::Maas),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["selfhosted", "maas"],
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
