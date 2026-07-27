@@ -941,28 +941,30 @@ impl SketchBoard {
                     sender.input(SketchBoardInput::new_text_event(TextEventMsg::Commit(
                         txt.to_string(),
                     )));
-                } else if let Some(tool) = txt
-                    .chars()
-                    .next()
-                    .and_then(|char| APP_CONFIG.read().keybinds().get_tool(char))
-                {
-                    sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::ToolSelected(
-                        tool,
-                    )));
-                    sender
-                        .output_sender()
-                        .emit(SketchBoardOutput::ToolSwitchShortcut(tool));
-                } else if let Some(hotkey_digit) =
-                    txt.chars().next().and_then(|char| char.to_digit(10))
-                {
-                    let index_digit = if hotkey_digit == 0 {
-                        9
-                    } else {
-                        hotkey_digit - 1
-                    };
-                    sender
-                        .output_sender()
-                        .emit(SketchBoardOutput::ColorSwitchShortcut(index_digit as u64));
+                } else if let Some(key) = txt.chars().next() {
+                    let config = APP_CONFIG.read();
+                    if config.keybinds().ocr() == Some(key) {
+                        drop(config);
+                        sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::Ocr));
+                    } else if let Some(tool) = config.keybinds().get_tool(key) {
+                        drop(config);
+                        sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::ToolSelected(
+                            tool,
+                        )));
+                        sender
+                            .output_sender()
+                            .emit(SketchBoardOutput::ToolSwitchShortcut(tool));
+                    } else if let Some(hotkey_digit) = key.to_digit(10) {
+                        drop(config);
+                        let index_digit = if hotkey_digit == 0 {
+                            9
+                        } else {
+                            hotkey_digit - 1
+                        };
+                        sender
+                            .output_sender()
+                            .emit(SketchBoardOutput::ColorSwitchShortcut(index_digit as u64));
+                    }
                 }
             }
             TextEventMsg::Preedit {

@@ -97,6 +97,9 @@ Default single-key shortcuts:
 - <kbd>u</kbd>: Blur tool
 - <kbd>g</kbd>: Highlight tool
 
+#### OCR Action Shortcut (configurable)
+- <kbd>o</kbd>: Run OCR (one-shot action; does not change the active tool). Configure via `[keybinds].ocr`, or set to `""` to disable. Further triggers are ignored while the OCR dialog is open.
+
 ### Tool Modifiers and Keys
 
 Crop:
@@ -231,7 +234,7 @@ marker = "m"
 blur = "u"
 highlight = "g"
 # OCR action shortcut (default: "o"). Set to "" to disable.
-# ocr = "o"
+ocr = "o"
 
 # OCR via GLM-OCR HTTP. Leave unset/empty until configured — there is no default URL.
 # Uncomment and fill to enable. mode: "selfhosted" (local) or "maas" (Zhipu cloud).

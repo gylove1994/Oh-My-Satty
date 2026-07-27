@@ -91,7 +91,7 @@ marker = "m"
 blur = "u"
 highlight = "g"
 # OCR action shortcut (default: "o"). Set to "" to disable.
-# ocr = "o"
+ocr = "o"
 
 # OCR via GLM-OCR HTTP. Leave unset/empty until configured — there is no default URL.
 # Uncomment and fill to enable. mode: "selfhosted" (local) or "maas" (Zhipu cloud).

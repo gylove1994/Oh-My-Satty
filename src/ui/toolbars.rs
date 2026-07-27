@@ -243,12 +243,13 @@ impl SimpleComponent for ToolsToolbar {
                 ActionablePlus::set_action::<ToolsAction>: Tools::Highlight,
             },
             gtk::Separator {},
+            #[name(ocr_button)]
             gtk::Button {
                 set_focusable: false,
                 set_hexpand: false,
 
                 set_icon_name: "document-text-regular",
-                set_tooltip: "OCR (O)",
+                // tooltip set programmatically from configured OCR shortcut
                 connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::Ocr);},
             },
             gtk::Separator {},
@@ -376,6 +377,12 @@ impl SimpleComponent for ToolsToolbar {
             };
             button.set_tooltip_text(Some(tooltip));
         }
+
+        let ocr_tooltip = match config.keybinds().ocr() {
+            Some(key) => format!("OCR ({})", key.to_uppercase()),
+            None => "OCR".to_string(),
+        };
+        widgets.ocr_button.set_tooltip_text(Some(&ocr_tooltip));
 
         // Set initial active button correctly
         let initial_tool = APP_CONFIG.read().initial_tool();
