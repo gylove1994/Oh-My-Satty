@@ -30,6 +30,7 @@ mod icons;
 mod ime;
 mod math;
 mod notification;
+mod ocr;
 mod sketch_board;
 mod style;
 mod tools;

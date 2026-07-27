@@ -1,0 +1,288 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use relm4::{
+    Component, ComponentParts, ComponentSender, RelmWidgetExt,
+    gtk::{self, prelude::*},
+};
+
+use crate::configuration::APP_CONFIG;
+use crate::ocr::{OcrError, OcrSettings, ReqwestTransport, recognize_text};
+
+#[derive(Debug)]
+pub enum OcrDialogInit {
+    /// Run OCR with the provided PNG bytes (original screenshot, no annotations).
+    Run { image_png: Vec<u8> },
+}
+
+#[derive(Debug)]
+pub enum OcrDialogInput {
+    RecognitionFinished(Result<String, String>),
+    Copy,
+    Close,
+}
+
+#[derive(Debug)]
+pub enum OcrDialogOutput {
+    Closed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DialogBody {
+    Loading,
+    Text(String),
+    Error(String),
+}
+
+pub struct OcrDialog {
+    body: DialogBody,
+    cancelled: Arc<AtomicBool>,
+    window: gtk::Window,
+}
+
+#[relm4::component(pub)]
+impl Component for OcrDialog {
+    type Init = OcrDialogInit;
+    type Input = OcrDialogInput;
+    type Output = OcrDialogOutput;
+    type CommandOutput = ();
+
+    view! {
+        #[root]
+        gtk::Window {
+            set_title: Some("OCR"),
+            set_default_width: 520,
+            set_default_height: 360,
+            set_modal: false,
+            set_hide_on_close: true,
+            set_destroy_with_parent: true,
+
+            connect_close_request[sender, cancelled = model.cancelled.clone()] => move |_| {
+                cancelled.store(true, Ordering::SeqCst);
+                sender.input(OcrDialogInput::Close);
+                gtk::glib::Propagation::Proceed
+            },
+
+            gtk::Box {
+                set_orientation: gtk::Orientation::Vertical,
+                set_spacing: 8,
+                set_margin_all: 12,
+
+                gtk::Label {
+                    set_halign: gtk::Align::Start,
+                    set_label: "Extracted text",
+                    add_css_class: "title-4",
+                },
+
+                #[name(stack)]
+                gtk::Stack {
+                    set_vexpand: true,
+
+                    #[name(loading_page)]
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_valign: gtk::Align::Center,
+                        set_halign: gtk::Align::Center,
+                        set_spacing: 8,
+
+                        gtk::Spinner {
+                            set_spinning: true,
+                            set_width_request: 32,
+                            set_height_request: 32,
+                        },
+                        gtk::Label {
+                            set_label: "Running OCR…",
+                        },
+                    },
+
+                    #[name(text_page)]
+                    gtk::ScrolledWindow {
+                        set_vexpand: true,
+                        set_hexpand: true,
+                        set_min_content_height: 200,
+
+                        #[name(text_view)]
+                        gtk::TextView {
+                            set_editable: true,
+                            set_wrap_mode: gtk::WrapMode::WordChar,
+                            set_monospace: true,
+                            set_left_margin: 6,
+                            set_right_margin: 6,
+                            set_top_margin: 6,
+                            set_bottom_margin: 6,
+                        },
+                    },
+
+                    #[name(error_page)]
+                    gtk::ScrolledWindow {
+                        set_vexpand: true,
+                        set_hexpand: true,
+
+                        #[name(error_label)]
+                        gtk::Label {
+                            set_wrap: true,
+                            set_xalign: 0.0,
+                            set_selectable: true,
+                            set_margin_all: 6,
+                            add_css_class: "error",
+                        },
+                    },
+                },
+
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
+                    set_spacing: 8,
+                    set_halign: gtk::Align::End,
+
+                    #[name(copy_button)]
+                    gtk::Button {
+                        set_label: "Copy",
+                        connect_clicked => OcrDialogInput::Copy,
+                    },
+                    gtk::Button {
+                        set_label: "Close",
+                        connect_clicked => OcrDialogInput::Close,
+                    },
+                },
+            },
+        }
+    }
+
+    fn init(
+        init: Self::Init,
+        root: Self::Root,
+        sender: ComponentSender<Self>,
+    ) -> ComponentParts<Self> {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut model = OcrDialog {
+            body: DialogBody::Loading,
+            cancelled: cancelled.clone(),
+            window: root.clone(),
+        };
+        let widgets = view_output!();
+
+        match init {
+            OcrDialogInit::Run { image_png } => {
+                let settings = APP_CONFIG.read().ocr().clone();
+                match start_recognition(settings, image_png, cancelled, sender.clone()) {
+                    StartOutcome::NotConfigured(msg) => {
+                        model.body = DialogBody::Error(msg);
+                    }
+                    StartOutcome::Started => {}
+                }
+            }
+        }
+
+        sync_body_widgets(&widgets, &model.body);
+        root.present();
+
+        ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
+        match message {
+            OcrDialogInput::RecognitionFinished(result) => {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
+                self.body = match result {
+                    Ok(text) => DialogBody::Text(text),
+                    Err(msg) => DialogBody::Error(msg),
+                };
+            }
+            OcrDialogInput::Copy => {
+                if let DialogBody::Text(text) = &self.body {
+                    copy_text_to_clipboard(text);
+                }
+            }
+            OcrDialogInput::Close => {
+                if self.cancelled.swap(true, Ordering::SeqCst) {
+                    // Already closing (button + window close-request can both fire).
+                    return;
+                }
+                self.window.close();
+                let _ = sender.output(OcrDialogOutput::Closed);
+            }
+        }
+    }
+
+    fn pre_view() {
+        sync_body_widgets(widgets, &model.body);
+    }
+}
+
+enum StartOutcome {
+    NotConfigured(String),
+    Started,
+}
+
+fn start_recognition(
+    settings: OcrSettings,
+    image_png: Vec<u8>,
+    cancelled: Arc<AtomicBool>,
+    sender: ComponentSender<OcrDialog>,
+) -> StartOutcome {
+    // Fast path: validate before spawning so the dialog can show guidance immediately.
+    if let Err(err) = crate::ocr::resolve_settings(&settings) {
+        return StartOutcome::NotConfigured(err.dialog_message());
+    }
+
+    relm4::spawn(async move {
+        if cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let transport = ReqwestTransport::new();
+        let result = recognize_text(&image_png, &settings, &transport).await;
+        if cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let mapped = result.map_err(|e: OcrError| e.dialog_message());
+        sender.input(OcrDialogInput::RecognitionFinished(mapped));
+    });
+
+    StartOutcome::Started
+}
+
+fn sync_body_widgets(widgets: &OcrDialogWidgets, body: &DialogBody) {
+    match body {
+        DialogBody::Loading => {
+            widgets.stack.set_visible_child(&widgets.loading_page);
+            widgets.copy_button.set_sensitive(false);
+        }
+        DialogBody::Text(text) => {
+            widgets.stack.set_visible_child(&widgets.text_page);
+            widgets.text_view.buffer().set_text(text);
+            widgets.copy_button.set_sensitive(true);
+        }
+        DialogBody::Error(msg) => {
+            widgets.stack.set_visible_child(&widgets.error_page);
+            widgets.error_label.set_text(msg);
+            widgets.copy_button.set_sensitive(false);
+        }
+    }
+}
+
+fn copy_text_to_clipboard(text: &str) {
+    if let Some(cmd) = APP_CONFIG.read().copy_command().cloned() {
+        match std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(mut child) => {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    use std::io::Write;
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+            Err(e) => eprintln!("OCR copy-command failed: {e}"),
+        }
+        return;
+    }
+
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+}

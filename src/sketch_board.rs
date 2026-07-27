@@ -16,7 +16,9 @@ use std::{fs, io};
 use gtk::prelude::*;
 
 use relm4::gtk::gdk::{DisplayManager, Key, ModifierType, Texture};
-use relm4::{Component, ComponentParts, ComponentSender, RelmWidgetExt, gtk};
+use relm4::{
+    Component, ComponentParts, ComponentSender, Controller, RelmWidgetExt, gtk,
+};
 
 use crate::configuration::{APP_CONFIG, Action};
 use crate::femtovg_area::FemtoVGArea;
@@ -25,6 +27,7 @@ use crate::math::Vec2D;
 use crate::notification::log_result;
 use crate::style::Style;
 use crate::tools::{Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::ui::ocr_dialog::{OcrDialog, OcrDialogInit};
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -46,6 +49,7 @@ pub enum SketchBoardInput {
     Exit,
     ScaleFactorChanged,
     Output(SketchBoardOutput),
+    OcrDialogClosed,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +281,7 @@ pub struct SketchBoard {
     style: Style,
     im_context: gtk::IMMulticontext,
     last_saved_filepath: RefCell<Option<String>>,
+    ocr_dialog: Option<Controller<OcrDialog>>,
 }
 
 impl SketchBoard {
@@ -880,6 +885,7 @@ impl SketchBoard {
             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
+            ToolbarEvent::RunOcr => self.handle_run_ocr(sender),
             /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
                 sender
                     .output_sender()
@@ -887,6 +893,29 @@ impl SketchBoard {
                 ToolUpdateResult::Unmodified
             }*/
         }
+    }
+
+    fn handle_run_ocr(&mut self, sender: ComponentSender<Self>) -> ToolUpdateResult {
+        // Ignore re-triggers while an OCR dialog is already open.
+        if self.ocr_dialog.is_some() {
+            return ToolUpdateResult::Unmodified;
+        }
+
+        // Original screenshot pixels only (annotations ignored). Empty bytes still open the
+        // dialog so encode failures surface there when OCR is configured.
+        let image_png = match self.renderer.background_image_png() {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                eprintln!("OCR could not encode original screenshot: {e}");
+                Vec::new()
+            }
+        };
+
+        let controller = OcrDialog::builder()
+            .launch(OcrDialogInit::Run { image_png })
+            .forward(sender.input_sender(), |_| SketchBoardInput::OcrDialogClosed);
+        self.ocr_dialog = Some(controller);
+        ToolUpdateResult::Unmodified
     }
 
     fn handle_text_commit(
@@ -1314,6 +1343,10 @@ impl Component for SketchBoard {
                 sender.output_sender().emit(output);
                 ToolUpdateResult::Unmodified
             }
+            SketchBoardInput::OcrDialogClosed => {
+                self.ocr_dialog = None;
+                ToolUpdateResult::Unmodified
+            }
         };
 
         let editing = self.active_tool.borrow().active();
@@ -1358,6 +1391,7 @@ impl Component for SketchBoard {
             tools,
             im_context,
             last_saved_filepath: RefCell::new(None),
+            ocr_dialog: None,
         };
 
         let area = &mut model.renderer;

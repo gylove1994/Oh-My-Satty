@@ -1,0 +1,194 @@
+use std::future::Future;
+
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
+use super::config::{
+    DEFAULT_OCR_MODEL, DEFAULT_OCR_TIMEOUT, OcrMode, OcrSettings, ResolvedOcrSettings,
+};
+use super::error::OcrError;
+use super::http::{HttpRequest, HttpResponse, HttpTransport, TransportError};
+use super::plain_text::plain_text_from_layout_response;
+
+/// Validate raw config settings into a resolved request config.
+///
+/// Returns [`OcrError::NotConfigured`] when required `[ocr]` keys are missing.
+pub fn resolve_settings(settings: &OcrSettings) -> Result<ResolvedOcrSettings, OcrError> {
+    let mut missing = Vec::new();
+
+    let mode = match settings.mode {
+        Some(m) => m,
+        None => {
+            missing.push("mode");
+            OcrMode::Selfhosted // placeholder; unused if missing non-empty
+        }
+    };
+
+    let api_url = settings
+        .api_url
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if api_url.is_none() {
+        missing.push("api-url");
+    }
+
+    let api_key_raw = settings
+        .api_key
+        .as_ref()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    // MaaS requires an API key; selfhosted accepts any key (including empty).
+    if mode == OcrMode::Maas && api_key_raw.is_none() {
+        missing.push("api-key");
+    }
+
+    if !missing.is_empty() {
+        return Err(OcrError::NotConfigured { missing });
+    }
+
+    Ok(ResolvedOcrSettings {
+        mode,
+        api_url: api_url.expect("api-url checked"),
+        api_key: api_key_raw.unwrap_or_default(),
+        timeout: settings.timeout.unwrap_or(DEFAULT_OCR_TIMEOUT),
+        model: settings
+            .model
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_OCR_MODEL.to_string()),
+    })
+}
+
+/// Run OCR: validate settings, POST layout-parsing request, map to plain text.
+pub async fn recognize_text<T: HttpTransport>(
+    image_png: &[u8],
+    settings: &OcrSettings,
+    transport: &T,
+) -> Result<String, OcrError> {
+    let resolved = resolve_settings(settings)?;
+    recognize_with_resolved(image_png, &resolved, transport).await
+}
+
+async fn recognize_with_resolved<T: HttpTransport>(
+    image_png: &[u8],
+    settings: &ResolvedOcrSettings,
+    transport: &T,
+) -> Result<String, OcrError> {
+    if image_png.is_empty() {
+        return Err(OcrError::Encode("image bytes are empty".into()));
+    }
+
+    let request = build_request(image_png, settings)?;
+    let response = transport.send(request).await.map_err(OcrError::from)?;
+    plain_text_from_layout_response(&response.body)
+}
+
+fn build_request(
+    image_png: &[u8],
+    settings: &ResolvedOcrSettings,
+) -> Result<HttpRequest, OcrError> {
+    let b64 = BASE64.encode(image_png);
+    let file = format!("data:image/png;base64,{b64}");
+
+    let body = serde_json::json!({
+        "model": settings.model,
+        "file": file,
+    });
+    let body_bytes = serde_json::to_vec(&body)
+        .map_err(|e| OcrError::Encode(format!("request JSON encode failed: {e}")))?;
+
+    let mut headers = vec![("Content-Type".into(), "application/json".into())];
+    if !settings.api_key.is_empty() {
+        headers.push((
+            "Authorization".into(),
+            format!("Bearer {}", settings.api_key),
+        ));
+    }
+
+    Ok(HttpRequest {
+        url: settings.api_url.clone(),
+        headers,
+        body: body_bytes,
+        timeout: settings.timeout,
+    })
+}
+
+/// Helper for tests / callers that already hold a custom async send fn.
+#[allow(dead_code)]
+pub async fn recognize_with_sender<F, Fut>(
+    image_png: &[u8],
+    settings: &OcrSettings,
+    send: F,
+) -> Result<String, OcrError>
+where
+    F: FnOnce(HttpRequest) -> Fut + Send,
+    Fut: Future<Output = Result<HttpResponse, TransportError>> + Send,
+{
+    let resolved = resolve_settings(settings)?;
+    if image_png.is_empty() {
+        return Err(OcrError::Encode("image bytes are empty".into()));
+    }
+    let request = build_request(image_png, &resolved)?;
+    let response = send(request).await.map_err(OcrError::from)?;
+    plain_text_from_layout_response(&response.body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn not_configured_when_settings_empty() {
+        let err = resolve_settings(&OcrSettings::default()).unwrap_err();
+        match err {
+            OcrError::NotConfigured { missing } => {
+                assert!(missing.contains(&"mode"));
+                assert!(missing.contains(&"api-url"));
+            }
+            other => panic!("expected NotConfigured, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn not_configured_message_names_keys() {
+        let err = resolve_settings(&OcrSettings::default()).unwrap_err();
+        let msg = err.dialog_message();
+        assert!(msg.contains("mode"), "{msg}");
+        assert!(msg.contains("api-url"), "{msg}");
+        assert!(msg.contains("[ocr]"), "{msg}");
+    }
+
+    #[test]
+    fn maas_requires_api_key() {
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Maas),
+            api_url: Some("https://open.bigmodel.cn/api/paas/v4/layout_parsing".into()),
+            api_key: None,
+            timeout: None,
+            model: None,
+        };
+        let err = resolve_settings(&settings).unwrap_err();
+        match err {
+            OcrError::NotConfigured { missing } => assert_eq!(missing, vec!["api-key"]),
+            other => panic!("expected NotConfigured, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn selfhosted_allows_empty_api_key() {
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:5002/glmocr/parse".into()),
+            api_key: None,
+            timeout: Some(Duration::from_secs(30)),
+            model: None,
+        };
+        let resolved = resolve_settings(&settings).expect("selfhosted without key");
+        assert_eq!(resolved.api_key, "");
+        assert_eq!(resolved.timeout, Duration::from_secs(30));
+        assert_eq!(resolved.model, "glm-ocr");
+    }
+}

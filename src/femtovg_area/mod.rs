@@ -177,4 +177,13 @@ impl FemtoVGArea {
     pub fn resize(&self, width: i32, height: i32) {
         self.imp().resize(width, height);
     }
+
+    /// PNG bytes of the original screenshot (annotations ignored).
+    pub fn background_image_png(&self) -> Result<Vec<u8>, String> {
+        self.imp()
+            .inner()
+            .as_ref()
+            .expect("Did you call init before using FemtoVgArea?")
+            .background_image_png()
+    }
 }

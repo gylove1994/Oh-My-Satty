@@ -113,6 +113,15 @@ fallback = [
     # add or remove as needed - more fonts may make satty slower
 ]
 
+# GLM-OCR text extraction (optional). Leave unset/empty so the OCR dialog can
+# guide you; there is no guessed default localhost URL in code.
+# [ocr]
+# mode = "selfhosted" # or "maas"
+# api-url = "http://127.0.0.1:5002/glmocr/parse" # required when enabling OCR
+# api-key = "" # required for maas; optional for selfhosted
+# timeout = 60 # seconds
+# model = "glm-ocr"
+
 # Custom colours for the colour palette
 [color-palette]
 # These will be shown in the toolbar for quick selection
