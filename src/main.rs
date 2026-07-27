@@ -24,12 +24,14 @@ use sketch_board::SketchBoardOutput;
 use ui::toolbars::{StyleToolbar, StyleToolbarInput, ToolsToolbar, ToolsToolbarInput};
 use xdg::BaseDirectories;
 
+mod clipboard;
 mod configuration;
 mod femtovg_area;
 mod icons;
 mod ime;
 mod math;
 mod notification;
+mod ocr;
 mod sketch_board;
 mod style;
 mod tools;

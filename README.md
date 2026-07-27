@@ -54,6 +54,7 @@ All configuration is done either at the config file in `XDG_CONFIG_DIR/.config/s
 - <kbd>Ctrl+T</kbd>: Toggle toolbars
 - <kbd>Ctrl+Y</kbd>: Redo
 - <kbd>Ctrl+Z</kbd>: Undo
+- <kbd>O</kbd>: OCR — extract editable text from the screenshot via GLM-OCR (configurable; requires `[ocr]` in config) <sup>NEXTRELEASE</sup>
 - <kbd>Alt</kbd>+(<kbd>Left</kbd>/<kbd>Right</kbd>/<kbd>Up</kbd>/<kbd>Down</kbd>): Pan, also available with middle mouse button drag <sup>0.20.1</sup>
 
 Mouse:
@@ -230,6 +231,17 @@ text = "t"
 marker = "m"
 blur = "u"
 highlight = "g"
+# One-shot OCR action (not a persistent tool). Empty string disables. (NEXTRELEASE)
+ocr = "o"
+
+# GLM-OCR text extraction (NEXTRELEASE). Leave unset/empty so the feature stays inert
+# until configured — no guessed localhost URL is assumed.
+# [ocr]
+# mode = "selfhosted" # or "maas"
+# api-url = "http://127.0.0.1:8080/v1/layout_parsing" # required; path depends on your deployment
+# api-key = "" # required for mode = "maas"
+# timeout = 60 # seconds; optional (default 60 when configured)
+# model = "glm-ocr" # optional
 
 # Font to use for text annotations
 [font]

@@ -16,8 +16,11 @@ use std::{fs, io};
 use gtk::prelude::*;
 
 use relm4::gtk::gdk::{DisplayManager, Key, ModifierType, Texture};
-use relm4::{Component, ComponentParts, ComponentSender, RelmWidgetExt, gtk};
+use relm4::{
+    Component, ComponentController, ComponentParts, ComponentSender, Controller, RelmWidgetExt, gtk,
+};
 
+use crate::clipboard;
 use crate::configuration::{APP_CONFIG, Action};
 use crate::femtovg_area::FemtoVGArea;
 use crate::ime::pango_adapter::spans_from_pango_attrs;
@@ -25,6 +28,7 @@ use crate::math::Vec2D;
 use crate::notification::log_result;
 use crate::style::Style;
 use crate::tools::{Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::ui::ocr_dialog::{OcrDialog, OcrDialogInit, OcrDialogOutput};
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -46,6 +50,7 @@ pub enum SketchBoardInput {
     Exit,
     ScaleFactorChanged,
     Output(SketchBoardOutput),
+    OcrDialogClosed,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +282,7 @@ pub struct SketchBoard {
     style: Style,
     im_context: gtk::IMMulticontext,
     last_saved_filepath: RefCell<Option<String>>,
+    ocr_dialog: Option<Controller<OcrDialog>>,
 }
 
 impl SketchBoard {
@@ -700,32 +706,13 @@ impl SketchBoard {
         }
     }
 
-    fn copy_text_to_clipboard(&self, text: &str) -> anyhow::Result<()> {
-        let display = DisplayManager::get()
-            .default_display()
-            .ok_or(anyhow!("Cannot open default display for clipboard."))?;
-        display.clipboard().set_text(text);
-        Ok(())
-    }
-
-    fn copy_text_to_external_process(&self, text: &str, command: &str) -> anyhow::Result<()> {
-        self.save_bytes_to_external_process(text.as_bytes(), command)
-    }
-
     fn handle_copy_filepath(&self) {
         let filepath = match self.last_saved_filepath.borrow().clone() {
             Some(path) => path,
             None => return,
         };
 
-        // Copy the filepath to clipboard
-        let result = if let Some(command) = APP_CONFIG.read().copy_command() {
-            self.copy_text_to_external_process(&filepath, command)
-        } else {
-            self.copy_text_to_clipboard(&filepath)
-        };
-
-        match result {
+        match clipboard::copy_text(&filepath) {
             Err(e) => log_result(
                 &format!("Error copying filepath: {e}"),
                 !APP_CONFIG.read().disable_notifications(),
@@ -735,6 +722,46 @@ impl SketchBoard {
                 !APP_CONFIG.read().disable_notifications(),
             ),
         }
+    }
+
+    fn handle_ocr(&mut self, sender: ComponentSender<Self>) -> ToolUpdateResult {
+        // Ignore retriggers while the OCR dialog is already open.
+        if self.ocr_dialog.is_some() {
+            return ToolUpdateResult::Unmodified;
+        }
+
+        // Encode only when OCR is configured; the dialog still opens for guidance otherwise.
+        let image_png = if crate::ocr::validate_settings(APP_CONFIG.read().ocr()).is_ok() {
+            match self.renderer.background_image_png_bytes() {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    log_result(
+                        &format!("Error preparing OCR image: {e}"),
+                        !APP_CONFIG.read().disable_notifications(),
+                    );
+                    return ToolUpdateResult::Unmodified;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+
+        let dialog = OcrDialog::builder()
+            .launch(OcrDialogInit { image_png })
+            .forward(sender.input_sender(), |output| match output {
+                OcrDialogOutput::Closed => SketchBoardInput::OcrDialogClosed,
+            });
+        if let Some(parent) = self
+            .renderer
+            .root()
+            .and_then(|root| root.downcast::<gtk::Window>().ok())
+        {
+            dialog.widget().set_transient_for(Some(&parent));
+        }
+        dialog.widget().present();
+        self.ocr_dialog = Some(dialog);
+
+        ToolUpdateResult::Unmodified
     }
 
     fn handle_undo(&mut self) -> ToolUpdateResult {
@@ -880,6 +907,7 @@ impl SketchBoard {
             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
+            ToolbarEvent::Ocr => self.handle_ocr(sender),
             /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
                 sender
                     .output_sender()
@@ -910,6 +938,10 @@ impl SketchBoard {
                     sender.input(SketchBoardInput::new_text_event(TextEventMsg::Commit(
                         txt.to_string(),
                     )));
+                } else if let Some(key) = txt.chars().next()
+                    && APP_CONFIG.read().keybinds().ocr() == Some(key)
+                {
+                    sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::Ocr));
                 } else if let Some(tool) = txt
                     .chars()
                     .next()
@@ -1314,6 +1346,10 @@ impl Component for SketchBoard {
                 sender.output_sender().emit(output);
                 ToolUpdateResult::Unmodified
             }
+            SketchBoardInput::OcrDialogClosed => {
+                self.ocr_dialog = None;
+                ToolUpdateResult::Unmodified
+            }
         };
 
         let editing = self.active_tool.borrow().active();
@@ -1358,6 +1394,7 @@ impl Component for SketchBoard {
             tools,
             im_context,
             last_saved_filepath: RefCell::new(None),
+            ocr_dialog: None,
         };
 
         let area = &mut model.renderer;

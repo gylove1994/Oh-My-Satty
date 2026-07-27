@@ -107,6 +107,11 @@ impl FemtoVGArea {
             .init(sender, crop_tool, active_tool, background_image);
     }
 
+    /// PNG bytes of the original screenshot (annotations ignored).
+    pub fn background_image_png_bytes(&self) -> Result<Vec<u8>, glib::Error> {
+        self.imp().background_image_png_bytes()
+    }
+
     pub fn set_zoom_scale(&self, factor: f32) {
         self.imp()
             .inner()

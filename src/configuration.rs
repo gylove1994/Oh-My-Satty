@@ -15,6 +15,7 @@ use thiserror::Error;
 use xdg::{BaseDirectories, BaseDirectoriesError};
 
 use crate::{
+    ocr::{OcrMode, OcrSettings},
     style::Color,
     tools::{Highlighters, Tools},
 };
@@ -72,15 +73,22 @@ pub struct Configuration {
     input_scale: Option<f32>,
     title: Option<String>,
     app_id: Option<String>,
+    ocr: OcrSettings,
 }
 
 pub struct Keybinds {
     shortcuts: HashMap<char, Tools>,
+    /// One-shot OCR action shortcut (`None` disables). Default: `o`.
+    ocr: Option<char>,
 }
 
 impl Keybinds {
     pub fn get_tool(&self, key: char) -> Option<Tools> {
         self.shortcuts.get(&key).copied()
+    }
+
+    pub fn ocr(&self) -> Option<char> {
+        self.ocr
     }
 
     pub fn shortcuts(&self) -> &HashMap<char, Tools> {
@@ -90,22 +98,30 @@ impl Keybinds {
     /// Update a single keybind, only if it is valid
     fn update_keybind(&mut self, key: Option<String>, tool: Tools) {
         if let Some(key_str) = key
-            && let Some(validated_key) = Self::validate_keybind(&key_str, tool)
+            && let Some(validated_key) = Self::validate_keybind(&key_str, &tool.to_string())
         {
             self.shortcuts.retain(|_, v| *v != tool);
+            if let Some(ocr_key) = self.ocr
+                && ocr_key == validated_key
+            {
+                self.ocr = None;
+            }
             self.shortcuts.insert(validated_key, tool);
         }
     }
 
-    /// A shortcut keybinding is only valid if it is one char
-    fn validate_keybind(key: &str, tool: Tools) -> Option<char> {
+    /// A shortcut keybinding is only valid if it is one char.
+    /// Empty string disables the binding (used for OCR).
+    fn validate_keybind(key: &str, name: &str) -> Option<char> {
+        if key.is_empty() {
+            return None;
+        }
         let mut chars = key.chars();
         match (chars.next(), chars.next()) {
             (Some(c), None) => Some(c),
             _ => {
                 eprintln!(
-                    "Warning: Invalid keybind: '{} = {}'. Keybinds must be single characters. Using default keybind instead.",
-                    tool, key
+                    "Warning: Invalid keybind: '{name} = {key}'. Keybinds must be single characters. Using default keybind instead.",
                 );
                 None
             }
@@ -126,6 +142,15 @@ impl Keybinds {
         self.update_keybind(file_keybinds.marker, Tools::Marker);
         self.update_keybind(file_keybinds.blur, Tools::Blur);
         self.update_keybind(file_keybinds.highlight, Tools::Highlight);
+        if let Some(ocr) = file_keybinds.ocr {
+            // Empty string disables OCR shortcut; invalid values keep default.
+            if ocr.is_empty() {
+                self.ocr = None;
+            } else if let Some(c) = Self::validate_keybind(&ocr, "ocr") {
+                self.shortcuts.remove(&c);
+                self.ocr = Some(c);
+            }
+        }
     }
 }
 
@@ -144,7 +169,10 @@ impl Default for Keybinds {
         shortcuts.insert('u', Tools::Blur);
         shortcuts.insert('g', Tools::Highlight);
 
-        Self { shortcuts }
+        Self {
+            shortcuts,
+            ocr: Some('o'),
+        }
     }
 }
 
@@ -457,6 +485,9 @@ impl Configuration {
             if let Some(v) = file.keybinds {
                 self.keybinds.merge(v);
             }
+            if let Some(v) = file.ocr {
+                merge_ocr_settings(&mut self.ocr, v);
+            }
         }
 
         // overwrite with all specified values from command line
@@ -718,6 +749,10 @@ impl Configuration {
     pub fn app_id(&self) -> Option<&String> {
         self.app_id.as_ref()
     }
+
+    pub fn ocr(&self) -> &OcrSettings {
+        &self.ocr
+    }
 }
 
 impl Default for Configuration {
@@ -757,6 +792,41 @@ impl Default for Configuration {
             input_scale: None,
             title: None,
             app_id: None,
+            ocr: OcrSettings::default(),
+        }
+    }
+}
+
+fn merge_ocr_settings(settings: &mut OcrSettings, file: OcrConfigurationFile) {
+    if let Some(mode) = file.mode {
+        settings.mode = Some(mode.into());
+    }
+    if let Some(api_url) = file.api_url {
+        settings.api_url = Some(api_url);
+    }
+    if let Some(api_key) = file.api_key {
+        settings.api_key = Some(api_key);
+    }
+    if let Some(timeout) = file.timeout {
+        settings.timeout_secs = Some(timeout);
+    }
+    if let Some(model) = file.model {
+        settings.model = Some(model);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum OcrModeFile {
+    Selfhosted,
+    Maas,
+}
+
+impl From<OcrModeFile> for OcrMode {
+    fn from(value: OcrModeFile) -> Self {
+        match value {
+            OcrModeFile::Selfhosted => Self::Selfhosted,
+            OcrModeFile::Maas => Self::Maas,
         }
     }
 }
@@ -783,6 +853,7 @@ struct ConfigurationFile {
     color_palette: Option<ColorPaletteFile>,
     font: Option<FontFile>,
     keybinds: Option<KeybindsFile>,
+    ocr: Option<OcrConfigurationFile>,
 }
 
 #[derive(Deserialize)]
@@ -799,6 +870,18 @@ struct KeybindsFile {
     marker: Option<String>,
     blur: Option<String>,
     highlight: Option<String>,
+    /// OCR one-shot action. Empty string disables. Default: `"o"`.
+    ocr: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct OcrConfigurationFile {
+    mode: Option<OcrModeFile>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    timeout: Option<u64>,
+    model: Option<String>,
 }
 
 #[derive(Deserialize)]

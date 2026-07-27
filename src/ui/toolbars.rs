@@ -52,6 +52,8 @@ pub enum ToolbarEvent {
     SaveFileAs,
     Resize,
     OriginalScale,
+    /// One-shot OCR action — does not change the active annotation tool.
+    Ocr,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -241,6 +243,15 @@ impl SimpleComponent for ToolsToolbar {
                 ActionablePlus::set_action::<ToolsAction>: Tools::Highlight,
             },
             gtk::Separator {},
+            #[name(ocr_button)]
+            gtk::Button {
+                set_focusable: false,
+                set_hexpand: false,
+
+                set_icon_name: "scan-text-regular",
+                // tooltip set programmatically
+                connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::Ocr);},
+            },
             gtk::Button {
                 set_focusable: false,
                 set_hexpand: false,
@@ -365,6 +376,12 @@ impl SimpleComponent for ToolsToolbar {
             };
             button.set_tooltip_text(Some(tooltip));
         }
+
+        let ocr_tooltip = match config.keybinds().ocr() {
+            Some(key) => format!("OCR ({})", key.to_uppercase()),
+            None => "OCR".into(),
+        };
+        widgets.ocr_button.set_tooltip_text(Some(&ocr_tooltip));
 
         // Set initial active button correctly
         let initial_tool = APP_CONFIG.read().initial_tool();

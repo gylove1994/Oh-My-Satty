@@ -190,6 +190,14 @@ impl FemtoVGArea {
         });
         self.sender.borrow_mut().replace(sender);
     }
+
+    pub fn background_image_png_bytes(&self) -> Result<Vec<u8>, glib::Error> {
+        let inner = self.inner();
+        let area = inner
+            .as_ref()
+            .expect("Did you call init before using FemtoVgArea?");
+        area.background_image.save_to_bufferv("png", &[])
+    }
     fn ensure_canvas(&self) {
         if self.canvas.borrow().is_none() {
             let c = self
