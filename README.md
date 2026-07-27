@@ -230,6 +230,23 @@ text = "t"
 marker = "m"
 blur = "u"
 highlight = "g"
+# OCR action shortcut (default: "o"). Set to "" to disable.
+# ocr = "o"
+
+# OCR via GLM-OCR HTTP. Leave unset/empty until configured — there is no default URL.
+# Uncomment and fill to enable. mode: "selfhosted" (local) or "maas" (Zhipu cloud).
+# [ocr]
+# mode = "selfhosted"
+# api-url = "http://127.0.0.1:8080/v1/layout/parse"
+# api-key = ""
+# timeout = 60
+#
+# Example for Zhipu MaaS (api-key required):
+# [ocr]
+# mode = "maas"
+# api-url = "https://open.bigmodel.cn/api/paas/v4/layout/parse"
+# api-key = "your-api-key"
+# timeout = 60
 
 # Font to use for text annotations
 [font]

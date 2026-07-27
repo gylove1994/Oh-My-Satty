@@ -23,8 +23,10 @@ use crate::femtovg_area::FemtoVGArea;
 use crate::ime::pango_adapter::spans_from_pango_attrs;
 use crate::math::Vec2D;
 use crate::notification::log_result;
+use crate::ocr::{OcrError, validate_configuration};
 use crate::style::Style;
 use crate::tools::{Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::ui::ocr_dialog::create_ocr_dialog;
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -46,6 +48,7 @@ pub enum SketchBoardInput {
     Exit,
     ScaleFactorChanged,
     Output(SketchBoardOutput),
+    OcrDialogClosed,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +280,8 @@ pub struct SketchBoard {
     style: Style,
     im_context: gtk::IMMulticontext,
     last_saved_filepath: RefCell<Option<String>>,
+    /// Keeps the non-modal OCR dialog alive and tracks whether it is open.
+    ocr_dialog: Option<gtk::Window>,
 }
 
 impl SketchBoard {
@@ -880,6 +885,7 @@ impl SketchBoard {
             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
+            ToolbarEvent::Ocr => self.handle_ocr(sender),
             /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
                 sender
                     .output_sender()
@@ -887,6 +893,31 @@ impl SketchBoard {
                 ToolUpdateResult::Unmodified
             }*/
         }
+    }
+
+    fn handle_ocr(&mut self, sender: ComponentSender<Self>) -> ToolUpdateResult {
+        // Ignore retriggers while the OCR dialog is already open.
+        if self.ocr_dialog.is_some() {
+            return ToolUpdateResult::Unmodified;
+        }
+
+        let initial_text = match validate_configuration(APP_CONFIG.read().ocr()) {
+            Ok(()) => "Recognizing text…".to_string(),
+            Err(OcrError::NotConfigured(message)) => message,
+        };
+
+        let parent = self.renderer.toplevel_window();
+        let dialog = create_ocr_dialog(parent.as_ref(), &initial_text);
+
+        let close_sender = sender.clone();
+        dialog.connect_close_request(move |_| {
+            close_sender.input(SketchBoardInput::OcrDialogClosed);
+            gtk::glib::Propagation::Proceed
+        });
+
+        dialog.present();
+        self.ocr_dialog = Some(dialog);
+        ToolUpdateResult::Unmodified
     }
 
     fn handle_text_commit(
@@ -1301,6 +1332,10 @@ impl Component for SketchBoard {
                 self.handle_text_commit(txt, sender);
                 ToolUpdateResult::Unmodified
             }
+            SketchBoardInput::OcrDialogClosed => {
+                self.ocr_dialog = None;
+                ToolUpdateResult::Unmodified
+            }
             SketchBoardInput::Refresh => ToolUpdateResult::Redraw,
             SketchBoardInput::Exit => {
                 self.handle_exit();
@@ -1358,6 +1393,7 @@ impl Component for SketchBoard {
             tools,
             im_context,
             last_saved_filepath: RefCell::new(None),
+            ocr_dialog: None,
         };
 
         let area = &mut model.renderer;

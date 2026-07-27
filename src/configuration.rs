@@ -15,6 +15,7 @@ use thiserror::Error;
 use xdg::{BaseDirectories, BaseDirectoriesError};
 
 use crate::{
+    ocr::{OcrMode, OcrSettings},
     style::Color,
     tools::{Highlighters, Tools},
 };
@@ -66,6 +67,7 @@ pub struct Configuration {
     no_window_decoration: bool,
     brush_smooth_history_size: usize,
     keybinds: Keybinds,
+    ocr: OcrSettings,
     zoom_factor: f32,
     pan_step_size: f32,
     text_move_length: f32,
@@ -457,6 +459,9 @@ impl Configuration {
             if let Some(v) = file.keybinds {
                 self.keybinds.merge(v);
             }
+            if let Some(v) = file.ocr {
+                self.ocr.merge(v);
+            }
         }
 
         // overwrite with all specified values from command line
@@ -695,6 +700,10 @@ impl Configuration {
         &self.keybinds
     }
 
+    pub fn ocr(&self) -> &OcrSettings {
+        &self.ocr
+    }
+
     pub fn zoom_factor(&self) -> f32 {
         self.zoom_factor
     }
@@ -751,6 +760,7 @@ impl Default for Configuration {
             no_window_decoration: false,
             brush_smooth_history_size: 0, // default to 0, no history
             keybinds: Keybinds::default(),
+            ocr: OcrSettings::default(),
             zoom_factor: 1.1,
             pan_step_size: 50.,
             text_move_length: 50.0,
@@ -783,6 +793,42 @@ struct ConfigurationFile {
     color_palette: Option<ColorPaletteFile>,
     font: Option<FontFile>,
     keybinds: Option<KeybindsFile>,
+    ocr: Option<OcrFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+struct OcrFile {
+    mode: Option<OcrMode>,
+    api_url: Option<String>,
+    api_key: Option<String>,
+    timeout: Option<u64>,
+}
+
+impl OcrSettings {
+    fn merge(&mut self, file: OcrFile) {
+        if let Some(mode) = file.mode {
+            self.mode = Some(mode);
+        }
+        if let Some(api_url) = file.api_url {
+            self.api_url = Self::normalize_optional_string(api_url);
+        }
+        if let Some(api_key) = file.api_key {
+            self.api_key = Self::normalize_optional_string(api_key);
+        }
+        if let Some(timeout) = file.timeout {
+            self.timeout_secs = Some(timeout);
+        }
+    }
+
+    fn normalize_optional_string(value: String) -> Option<String> {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    }
 }
 
 #[derive(Deserialize)]
