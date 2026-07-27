@@ -2,17 +2,23 @@ ifeq ($(PREFIX),)
     PREFIX := /usr/local
 endif
 
+DESTDIR ?=
+
 SOURCEDIRS:=src $(wildcard src/*)
 SOURCEFILES:=$(foreach d,$(SOURCEDIRS),$(wildcard $(d)/*.rs))
 
-BINDIR:=$(PREFIX)/bin
+BINDIR:=$(DESTDIR)$(PREFIX)/bin
 
-BASHDIR:=$(PREFIX)/share/bash-completion/completions
-ZSHDIR:=$(PREFIX)/share/zsh/site-functions
-FISHDIR:=$(PREFIX)/share/fish/vendor_completions.d
-ELVDIR:=$(PREFIX)/share/elvish/lib
-NUDIR:=$(PREFIX)/share/nushell/completions
-FIGDIR:=$(PREFIX)/share/fig/autocomplete
+BASHDIR:=$(DESTDIR)$(PREFIX)/share/bash-completion/completions
+ZSHDIR:=$(DESTDIR)$(PREFIX)/share/zsh/site-functions
+FISHDIR:=$(DESTDIR)$(PREFIX)/share/fish/vendor_completions.d
+ELVDIR:=$(DESTDIR)$(PREFIX)/share/elvish/lib
+NUDIR:=$(DESTDIR)$(PREFIX)/share/nushell/completions
+FIGDIR:=$(DESTDIR)$(PREFIX)/share/fig/autocomplete
+APPLICATIONSDIR:=$(DESTDIR)$(PREFIX)/share/applications
+ICONDIR:=$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps
+LICENSEDIR:=$(DESTDIR)$(PREFIX)/share/licenses/satty
+MANDIR:=$(DESTDIR)$(PREFIX)/share/man/man1
 
 build: target/debug/satty
 
@@ -35,31 +41,31 @@ clean:
 
 install: target/release/satty
 	install -s -Dm755 target/release/satty -t $(BINDIR)
-	install -Dm644 satty.desktop $(PREFIX)/share/applications/satty.desktop
-	install -Dm644 assets/satty.svg $(PREFIX)/share/icons/hicolor/scalable/apps/satty.svg
-	install -Dm644 LICENSE $(PREFIX)/share/licenses/satty/LICENSE
+	install -Dm644 satty.desktop $(APPLICATIONSDIR)/satty.desktop
+	install -Dm644 assets/satty.svg $(ICONDIR)/satty.svg
+	install -Dm644 LICENSE $(LICENSEDIR)/LICENSE
 	install -Dm644 completions/_satty $(ZSHDIR)/_satty
 	install -Dm644 completions/satty.bash $(BASHDIR)/satty
 	install -Dm644 completions/satty.fish $(FISHDIR)/satty.fish
 	install -Dm644 completions/satty.elv $(ELVDIR)/satty.elv
 	install -Dm644 completions/satty.nu $(NUDIR)/satty.nu
 	install -Dm644 completions/satty.ts $(FIGDIR)/satty.ts
-	install -Dm644 man/satty.1 -t ${PREFIX}/share/man/man1
+	install -Dm644 man/satty.1 -t $(MANDIR)
 
 uninstall:
-	rm ${BINDIR}/satty
-	rmdir -p ${PREFIX}/bin || true
+	rm $(BINDIR)/satty
+	rmdir -p $(BINDIR) || true
 
-	rm ${PREFIX}/share/applications/satty.desktop
-	rmdir -p ${PREFIX}/share/applications || true
+	rm $(APPLICATIONSDIR)/satty.desktop
+	rmdir -p $(APPLICATIONSDIR) || true
 
-	rm ${PREFIX}/share/icons/hicolor/scalable/apps/satty.svg
-	rmdir -p ${PREFIX}/share/icons/hicolor/scalable/apps || true
+	rm $(ICONDIR)/satty.svg
+	rmdir -p $(ICONDIR) || true
 
-	rm ${PREFIX}/share/licenses/satty/LICENSE
-	rmdir -p ${PREFIX}/share/licenses/satty || true
+	rm $(LICENSEDIR)/LICENSE
+	rmdir -p $(LICENSEDIR) || true
 
-	rm ${PREFIX}/share/man/man1/satty.1
+	rm $(MANDIR)/satty.1
 
 	rm $(ZSHDIR)/_satty
 	rmdir -p $(ZSHDIR) || true

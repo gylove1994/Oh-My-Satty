@@ -22,3 +22,9 @@ man/
 .vscode/launch.json
 .vscode/tasks.json
 
+# Arch makepkg artifacts
+packaging/arch/src/
+packaging/arch/pkg/
+packaging/arch/*.pkg.tar.*
+packaging/arch/*.log
+

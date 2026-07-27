@@ -1,0 +1,67 @@
+# Maintainer: gylove1994
+pkgname=oh-my-satty-git
+_pkgname=Oh-My-Satty
+pkgver=0.21.1.r716.gaf83c02
+pkgrel=1
+pkgdesc='Modern screenshot annotation tool (Oh-My-Satty fork with OCR)'
+arch=('x86_64')
+url='https://github.com/gylove1994/Oh-My-Satty'
+license=('MPL-2.0')
+depends=(
+  'cairo'
+  'fontconfig'
+  'gcc-libs'
+  'gdk-pixbuf2'
+  'glib2'
+  'glibc'
+  'gtk4'
+  'hicolor-icon-theme'
+  'libadwaita'
+  'libepoxy'
+  'pango'
+)
+makedepends=(
+  'cargo'
+  'git'
+  'pkgconf'
+)
+optdepends=(
+  'grim: screenshot capture (example workflows)'
+  'slurp: region selection (example workflows)'
+  'wl-clipboard: default Wayland clipboard copy-command'
+)
+provides=('satty')
+conflicts=('satty' 'satty-git')
+source=("$_pkgname::git+$url.git")
+sha256sums=('SKIP')
+options=('!lto')
+
+pkgver() {
+  cd "$_pkgname"
+  local describe
+  if describe="$(git describe --long --tags --abbrev=7 2>/dev/null)"; then
+    printf '%s' "$describe" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    printf '0.21.1.r%s.g%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+prepare() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$_pkgname"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --release --locked --features ci-release
+}
+
+package() {
+  cd "$_pkgname"
+  PREFIX=/usr DESTDIR="$pkgdir" make install
+  install -Dm644 org.satty.Satty.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/org.satty.Satty.metainfo.xml"
+}
