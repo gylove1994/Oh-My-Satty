@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use relm4::{
     Component, ComponentParts, ComponentSender, RelmWidgetExt,
@@ -38,6 +38,7 @@ pub struct OcrDialog {
     body: DialogBody,
     cancelled: Arc<AtomicBool>,
     window: gtk::Window,
+    text_buffer: gtk::TextBuffer,
 }
 
 #[relm4::component(pub)]
@@ -103,6 +104,7 @@ impl Component for OcrDialog {
 
                         #[name(text_view)]
                         gtk::TextView {
+                            set_buffer: Some(&model.text_buffer),
                             set_editable: true,
                             set_wrap_mode: gtk::WrapMode::WordChar,
                             set_monospace: true,
@@ -154,10 +156,12 @@ impl Component for OcrDialog {
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let cancelled = Arc::new(AtomicBool::new(false));
+        let text_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
         let mut model = OcrDialog {
             body: DialogBody::Loading,
             cancelled: cancelled.clone(),
             window: root.clone(),
+            text_buffer,
         };
         let widgets = view_output!();
 
@@ -186,13 +190,18 @@ impl Component for OcrDialog {
                     return;
                 }
                 self.body = match result {
-                    Ok(text) => DialogBody::Text(text),
+                    Ok(text) => {
+                        self.text_buffer.set_text(&text);
+                        DialogBody::Text(text)
+                    }
                     Err(msg) => DialogBody::Error(msg),
                 };
             }
             OcrDialogInput::Copy => {
-                if let DialogBody::Text(text) = &self.body {
-                    copy_text_to_clipboard(text);
+                if matches!(self.body, DialogBody::Text(_)) {
+                    let (start, end) = self.text_buffer.bounds();
+                    let text = self.text_buffer.text(&start, &end, false);
+                    copy_text_to_clipboard(text.as_str());
                 }
             }
             OcrDialogInput::Close => {
@@ -249,9 +258,8 @@ fn sync_body_widgets(widgets: &OcrDialogWidgets, body: &DialogBody) {
             widgets.stack.set_visible_child(&widgets.loading_page);
             widgets.copy_button.set_sensitive(false);
         }
-        DialogBody::Text(text) => {
+        DialogBody::Text(_) => {
             widgets.stack.set_visible_child(&widgets.text_page);
-            widgets.text_view.buffer().set_text(text);
             widgets.copy_button.set_sensitive(true);
         }
         DialogBody::Error(msg) => {

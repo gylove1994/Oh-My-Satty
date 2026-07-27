@@ -231,6 +231,15 @@ marker = "m"
 blur = "u"
 highlight = "g"
 
+# GLM-OCR text extraction (optional, NEXTRELEASE). Leave unset/empty so the OCR
+# dialog can guide you; there is no guessed default localhost URL in code.
+# [ocr]
+# mode = "selfhosted" # or "maas"
+# api-url = "http://127.0.0.1:5002/glmocr/parse" # required when enabling OCR
+# api-key = "" # required for maas; optional for selfhosted
+# timeout = 60 # seconds
+# model = "glm-ocr"
+
 # Font to use for text annotations
 [font]
 family = "Roboto"
