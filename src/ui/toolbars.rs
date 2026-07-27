@@ -52,6 +52,8 @@ pub enum ToolbarEvent {
     SaveFileAs,
     Resize,
     OriginalScale,
+    /// One-shot OCR action (does not change the active annotation tool).
+    RunOcr,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -241,6 +243,14 @@ impl SimpleComponent for ToolsToolbar {
                 ActionablePlus::set_action::<ToolsAction>: Tools::Highlight,
             },
             gtk::Separator {},
+            gtk::Button {
+                set_focusable: false,
+                set_hexpand: false,
+
+                set_icon_name: "scan-text-regular",
+                set_tooltip: "OCR (extract text)",
+                connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::RunOcr);},
+            },
             gtk::Button {
                 set_focusable: false,
                 set_hexpand: false,

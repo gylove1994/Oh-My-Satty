@@ -16,15 +16,19 @@ use std::{fs, io};
 use gtk::prelude::*;
 
 use relm4::gtk::gdk::{DisplayManager, Key, ModifierType, Texture};
-use relm4::{Component, ComponentParts, ComponentSender, RelmWidgetExt, gtk};
+use relm4::{
+    Component, ComponentController, ComponentParts, ComponentSender, Controller, RelmWidgetExt, gtk,
+};
 
 use crate::configuration::{APP_CONFIG, Action};
 use crate::femtovg_area::FemtoVGArea;
 use crate::ime::pango_adapter::spans_from_pango_attrs;
-use crate::math::Vec2D;
+use crate::math::{self, Vec2D};
 use crate::notification::log_result;
+use crate::ocr::{OcrError, PixelCrop, encode_ocr_png};
 use crate::style::Style;
-use crate::tools::{Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::tools::{CropTool, Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
+use crate::ui::ocr_dialog::{OcrDialog, OcrDialogInit, OcrDialogInput};
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -46,6 +50,7 @@ pub enum SketchBoardInput {
     Exit,
     ScaleFactorChanged,
     Output(SketchBoardOutput),
+    OcrDialogClosed,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +282,9 @@ pub struct SketchBoard {
     style: Style,
     im_context: gtk::IMMulticontext,
     last_saved_filepath: RefCell<Option<String>>,
+    /// Original screenshot pixels (annotations ignored for OCR).
+    original_image: Pixbuf,
+    ocr_dialog: Option<Controller<OcrDialog>>,
 }
 
 impl SketchBoard {
@@ -880,6 +888,7 @@ impl SketchBoard {
             ToolbarEvent::SaveFileAs => self.handle_action(&[Action::SaveToFileAs]),
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
+            ToolbarEvent::RunOcr => self.handle_run_ocr(sender),
             /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
                 sender
                     .output_sender()
@@ -887,6 +896,114 @@ impl SketchBoard {
                 ToolUpdateResult::Unmodified
             }*/
         }
+    }
+
+    fn handle_run_ocr(&mut self, sender: ComponentSender<Self>) -> ToolUpdateResult {
+        // Ignore re-triggers while an OCR dialog is already open.
+        if self.ocr_dialog.is_some() {
+            return ToolUpdateResult::Unmodified;
+        }
+
+        let controller = OcrDialog::builder()
+            .launch(OcrDialogInit::Pending)
+            .forward(sender.input_sender(), |_| SketchBoardInput::OcrDialogClosed);
+        let dialog_sender = controller.sender().clone();
+        self.ocr_dialog = Some(controller);
+
+        let original_image = self.original_image.clone();
+        let crop_tool = self.tools.get_crop_tool();
+
+        // Defer encode/send to an idle callback so crop is re-read immediately
+        // before HTTP prep — not frozen solely at the toolbar click instant.
+        gtk::glib::idle_add_local_once(move || {
+            let png = match Self::png_bytes_for_ocr_now(&original_image, &crop_tool) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    dialog_sender.emit(OcrDialogInput::RecognitionFinished(Err(
+                        err.dialog_message()
+                    )));
+                    return;
+                }
+            };
+            dialog_sender.emit(OcrDialogInput::Start { image_png: png });
+        });
+
+        ToolUpdateResult::Unmodified
+    }
+
+    /// Re-read the active crop and encode original pixels for OCR.
+    fn png_bytes_for_ocr_now(
+        original_image: &Pixbuf,
+        crop_tool: &Rc<RefCell<CropTool>>,
+    ) -> Result<Vec<u8>, OcrError> {
+        let (width, height, rgba) = Self::pixbuf_to_rgba(original_image)?;
+        let crop = {
+            let tool = crop_tool.borrow();
+            Self::active_pixel_crop(&tool, width, height)
+        };
+        encode_ocr_png(&rgba, width, height, crop)
+    }
+
+    fn active_pixel_crop(crop_tool: &CropTool, width: u32, height: u32) -> Option<PixelCrop> {
+        let crop = crop_tool.get_crop()?;
+        let bounds = (Vec2D::zero(), Vec2D::new(width as f32, height as f32));
+        let (pos, size) =
+            math::rect_round(math::rect_ensure_in_bounds(crop.get_rectangle(), bounds));
+        if size.is_zero() {
+            return None;
+        }
+        Some(PixelCrop {
+            x: pos.x.max(0.0) as u32,
+            y: pos.y.max(0.0) as u32,
+            width: size.x.max(0.0) as u32,
+            height: size.y.max(0.0) as u32,
+        })
+    }
+
+    fn pixbuf_to_rgba(pixbuf: &Pixbuf) -> Result<(u32, u32, Vec<u8>), OcrError> {
+        let pixbuf = if pixbuf.has_alpha() {
+            pixbuf.clone()
+        } else {
+            pixbuf
+                .add_alpha(false, 0, 0, 0)
+                .map_err(|e| OcrError::Encode(format!("failed to add alpha channel: {e}")))?
+        };
+
+        let width = pixbuf.width() as u32;
+        let height = pixbuf.height() as u32;
+        if width == 0 || height == 0 {
+            return Err(OcrError::Encode(
+                "original image has zero width or height".to_string(),
+            ));
+        }
+
+        let stride = pixbuf.rowstride() as usize;
+        let pixels = pixbuf
+            .pixel_bytes()
+            .ok_or_else(|| OcrError::Encode("original image has no pixel data".to_string()))?;
+        let row_bytes = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| OcrError::Encode("image dimensions overflow".to_string()))?;
+
+        let mut rgba = Vec::with_capacity(
+            (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| OcrError::Encode("image dimensions overflow".to_string()))?,
+        );
+
+        for y in 0..height as usize {
+            let start = y * stride;
+            let end = start + row_bytes;
+            if end > pixels.len() {
+                return Err(OcrError::Encode(
+                    "pixel buffer shorter than expected for rowstride".to_string(),
+                ));
+            }
+            rgba.extend_from_slice(&pixels[start..end]);
+        }
+
+        Ok((width, height, rgba))
     }
 
     fn handle_text_commit(
@@ -910,28 +1027,30 @@ impl SketchBoard {
                     sender.input(SketchBoardInput::new_text_event(TextEventMsg::Commit(
                         txt.to_string(),
                     )));
-                } else if let Some(tool) = txt
-                    .chars()
-                    .next()
-                    .and_then(|char| APP_CONFIG.read().keybinds().get_tool(char))
-                {
-                    sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::ToolSelected(
-                        tool,
-                    )));
-                    sender
-                        .output_sender()
-                        .emit(SketchBoardOutput::ToolSwitchShortcut(tool));
-                } else if let Some(hotkey_digit) =
-                    txt.chars().next().and_then(|char| char.to_digit(10))
-                {
-                    let index_digit = if hotkey_digit == 0 {
-                        9
-                    } else {
-                        hotkey_digit - 1
-                    };
-                    sender
-                        .output_sender()
-                        .emit(SketchBoardOutput::ColorSwitchShortcut(index_digit as u64));
+                } else if let Some(key) = txt.chars().next() {
+                    let config = APP_CONFIG.read();
+                    if config.keybinds().ocr() == Some(key) {
+                        drop(config);
+                        sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::RunOcr));
+                    } else if let Some(tool) = config.keybinds().get_tool(key) {
+                        drop(config);
+                        sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::ToolSelected(
+                            tool,
+                        )));
+                        sender
+                            .output_sender()
+                            .emit(SketchBoardOutput::ToolSwitchShortcut(tool));
+                    } else if let Some(hotkey_digit) = key.to_digit(10) {
+                        drop(config);
+                        let index_digit = if hotkey_digit == 0 {
+                            9
+                        } else {
+                            hotkey_digit - 1
+                        };
+                        sender
+                            .output_sender()
+                            .emit(SketchBoardOutput::ColorSwitchShortcut(index_digit as u64));
+                    }
                 }
             }
             TextEventMsg::Preedit {
@@ -1314,6 +1433,10 @@ impl Component for SketchBoard {
                 sender.output_sender().emit(output);
                 ToolUpdateResult::Unmodified
             }
+            SketchBoardInput::OcrDialogClosed => {
+                self.ocr_dialog = None;
+                ToolUpdateResult::Unmodified
+            }
         };
 
         let editing = self.active_tool.borrow().active();
@@ -1358,6 +1481,8 @@ impl Component for SketchBoard {
             tools,
             im_context,
             last_saved_filepath: RefCell::new(None),
+            original_image: image.clone(),
+            ocr_dialog: None,
         };
 
         let area = &mut model.renderer;
