@@ -23,7 +23,7 @@ ci-release = []
 [dependencies]
 satty_cli.workspace = true
 relm4 = { version = "0.10.1", features = ["macros", "libadwaita", "gnome_42"] }
-tokio = { version = "1.53.0", features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1.53.0", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
 
 # error handling
 anyhow = "1.0"

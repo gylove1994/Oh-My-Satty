@@ -7,9 +7,8 @@ use super::error::OcrError;
 /// Prefers concatenating textual region `content` from `layout_details` in order.
 /// Falls back to `md_results` when layout details are absent.
 pub fn plain_text_from_layout_response(body: &[u8]) -> Result<String, OcrError> {
-    let value: Value = serde_json::from_slice(body).map_err(|e| {
-        OcrError::InvalidResponse(format!("JSON decode failed: {e}"))
-    })?;
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|e| OcrError::InvalidResponse(format!("JSON decode failed: {e}")))?;
 
     if let Some(msg) = api_error_from_value(&value) {
         return Err(OcrError::Api(msg));

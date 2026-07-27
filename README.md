@@ -230,6 +230,8 @@ text = "t"
 marker = "m"
 blur = "u"
 highlight = "g"
+# OCR action shortcut (default: "o"). Set to "" to disable.
+ocr = "o"
 
 # GLM-OCR text extraction (optional, NEXTRELEASE). Leave unset/empty so the OCR
 # dialog can guide you; there is no guessed default localhost URL in code.

@@ -407,13 +407,6 @@ impl FemtoVgAreaMut {
         self.active_tool = active_tool;
     }
 
-    /// Encode the original background screenshot as PNG (no annotations).
-    pub fn background_image_png(&self) -> Result<Vec<u8>, String> {
-        self.background_image
-            .save_to_bufferv("png", &[])
-            .map_err(|e| format!("Failed to encode screenshot as PNG: {e}"))
-    }
-
     pub fn render_native_resolution(
         &mut self,
         canvas: &mut femtovg::Canvas<femtovg::renderer::OpenGl>,

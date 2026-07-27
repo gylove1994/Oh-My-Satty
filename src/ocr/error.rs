@@ -33,7 +33,6 @@ pub enum OcrError {
 
     /// Caller cancelled the in-flight request (e.g. dialog closed).
     #[error("OCR request cancelled")]
-    #[allow(dead_code)]
     Cancelled,
 
     /// Response body could not be parsed into layout text.

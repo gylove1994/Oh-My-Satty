@@ -64,14 +64,14 @@ impl HttpTransport for ReqwestTransport {
             builder = builder.header(name, value);
         }
 
-        let response = builder.body(request.body).send().await.map_err(map_reqwest_error)?;
+        let response = builder
+            .body(request.body)
+            .send()
+            .await
+            .map_err(map_reqwest_error)?;
 
         let status = response.status().as_u16();
-        let body = response
-            .bytes()
-            .await
-            .map_err(map_reqwest_error)?
-            .to_vec();
+        let body = response.bytes().await.map_err(map_reqwest_error)?.to_vec();
 
         if !(200..300).contains(&status) {
             return Err(TransportError::Http {

@@ -62,27 +62,46 @@ pub fn resolve_settings(settings: &OcrSettings) -> Result<ResolvedOcrSettings, O
 }
 
 /// Run OCR: validate settings, POST layout-parsing request, map to plain text.
-pub async fn recognize_text<T: HttpTransport>(
+///
+/// `cancel` resolves when the caller wants to abort (e.g. dialog closed). The
+/// in-flight transport future is dropped and [`OcrError::Cancelled`] is returned.
+pub async fn recognize_text<T, C>(
     image_png: &[u8],
     settings: &OcrSettings,
     transport: &T,
-) -> Result<String, OcrError> {
+    cancel: C,
+) -> Result<String, OcrError>
+where
+    T: HttpTransport,
+    C: Future<Output = ()> + Send,
+{
     let resolved = resolve_settings(settings)?;
-    recognize_with_resolved(image_png, &resolved, transport).await
+    recognize_with_resolved(image_png, &resolved, transport, cancel).await
 }
 
-async fn recognize_with_resolved<T: HttpTransport>(
+async fn recognize_with_resolved<T, C>(
     image_png: &[u8],
     settings: &ResolvedOcrSettings,
     transport: &T,
-) -> Result<String, OcrError> {
+    cancel: C,
+) -> Result<String, OcrError>
+where
+    T: HttpTransport,
+    C: Future<Output = ()> + Send,
+{
     if image_png.is_empty() {
         return Err(OcrError::Encode("image bytes are empty".into()));
     }
 
     let request = build_request(image_png, settings)?;
-    let response = transport.send(request).await.map_err(OcrError::from)?;
-    plain_text_from_layout_response(&response.body)
+    tokio::select! {
+        biased;
+        _ = cancel => Err(OcrError::Cancelled),
+        result = transport.send(request) => {
+            let response = result.map_err(OcrError::from)?;
+            plain_text_from_layout_response(&response.body)
+        }
+    }
 }
 
 fn build_request(
@@ -139,11 +158,12 @@ where
 mod tests {
     use super::*;
     use crate::ocr::http::{HttpResponse, TransportError};
+    use std::future;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use tokio::sync::{Notify, oneshot};
 
-    type FakeHandler =
-        Box<dyn FnMut(HttpRequest) -> Result<HttpResponse, TransportError> + Send>;
+    type FakeHandler = Box<dyn FnMut(HttpRequest) -> Result<HttpResponse, TransportError> + Send>;
 
     struct FakeTransport {
         handler: Arc<Mutex<FakeHandler>>,
@@ -165,6 +185,33 @@ mod tests {
             let mut guard = self.handler.lock().expect("fake transport lock");
             (guard)(request)
         }
+    }
+
+    /// Transport that waits until [`Notify::notify_one`] before completing.
+    struct HangingTransport {
+        release: Arc<Notify>,
+    }
+
+    impl HangingTransport {
+        fn new() -> Self {
+            Self {
+                release: Arc::new(Notify::new()),
+            }
+        }
+    }
+
+    impl HttpTransport for HangingTransport {
+        async fn send(&self, _request: HttpRequest) -> Result<HttpResponse, TransportError> {
+            self.release.notified().await;
+            Ok(HttpResponse {
+                status: 200,
+                body: br#"{"layout_details":[[]]}"#.to_vec(),
+            })
+        }
+    }
+
+    fn never_cancel() -> impl Future<Output = ()> + Send {
+        future::pending()
     }
 
     fn tiny_png() -> Vec<u8> {
@@ -266,7 +313,7 @@ mod tests {
             model: None,
         };
 
-        let text = recognize_text(&tiny_png(), &settings, &transport)
+        let text = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
             .await
             .expect("success");
         assert_eq!(text, "First line\nSecond line");
@@ -289,7 +336,7 @@ mod tests {
             model: None,
         };
 
-        let err = recognize_text(&tiny_png(), &settings, &transport)
+        let err = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
             .await
             .unwrap_err();
         match err {
@@ -318,7 +365,7 @@ mod tests {
             model: None,
         };
 
-        let err = recognize_text(&tiny_png(), &settings, &transport)
+        let err = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
             .await
             .unwrap_err();
         assert_eq!(err, OcrError::Api("Invalid API key".into()));
@@ -326,9 +373,8 @@ mod tests {
 
     #[tokio::test]
     async fn maps_network_failure() {
-        let transport = FakeTransport::new(|_req| {
-            Err(TransportError::Network("connection refused".into()))
-        });
+        let transport =
+            FakeTransport::new(|_req| Err(TransportError::Network("connection refused".into())));
 
         let settings = OcrSettings {
             mode: Some(OcrMode::Selfhosted),
@@ -338,7 +384,7 @@ mod tests {
             model: None,
         };
 
-        let err = recognize_text(&tiny_png(), &settings, &transport)
+        let err = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
             .await
             .unwrap_err();
         match err {
@@ -359,10 +405,65 @@ mod tests {
             model: None,
         };
 
-        let err = recognize_text(&tiny_png(), &settings, &transport)
+        let err = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
             .await
             .unwrap_err();
         assert_eq!(err, OcrError::Timeout);
         assert!(err.dialog_message().to_lowercase().contains("timed out"));
+    }
+
+    #[tokio::test]
+    async fn cancelled_in_flight_request_returns_cancelled() {
+        let transport = HangingTransport::new();
+        let release = transport.release.clone();
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:9/glmocr/parse".into()),
+            api_key: None,
+            timeout: None,
+            model: None,
+        };
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let png = tiny_png();
+
+        let recognize = recognize_text(&png, &settings, &transport, async move {
+            let _ = cancel_rx.await;
+        });
+
+        cancel_tx.send(()).expect("cancel");
+        let err = recognize.await.expect_err("cancelled");
+        assert_eq!(err, OcrError::Cancelled);
+
+        // Late transport completion must not change the already-cancelled outcome.
+        release.notify_one();
+    }
+
+    #[tokio::test]
+    async fn intentional_cancel_is_distinct_from_http_errors() {
+        let transport = HangingTransport::new();
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:9/glmocr/parse".into()),
+            api_key: None,
+            timeout: None,
+            model: None,
+        };
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+        let png = tiny_png();
+
+        let join = tokio::spawn(async move {
+            recognize_text(&png, &settings, &transport, async move {
+                let _ = cancel_rx.await;
+            })
+            .await
+        });
+
+        cancel_tx.send(()).expect("cancel");
+        let err = join.await.expect("join").expect_err("cancelled");
+        assert!(matches!(err, OcrError::Cancelled));
+        assert!(
+            !matches!(err, OcrError::Http { .. } | OcrError::Network(_)),
+            "cancel must not look like a transport failure"
+        );
     }
 }

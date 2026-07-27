@@ -5,18 +5,24 @@ use relm4::{
     Component, ComponentParts, ComponentSender, RelmWidgetExt,
     gtk::{self, prelude::*},
 };
+use tokio::sync::oneshot;
 
 use crate::configuration::APP_CONFIG;
 use crate::ocr::{OcrError, OcrSettings, ReqwestTransport, recognize_text};
 
 #[derive(Debug)]
 pub enum OcrDialogInit {
-    /// Run OCR with the provided PNG bytes (original screenshot, no annotations).
-    Run { image_png: Vec<u8> },
+    /// Open in loading state; recognition starts when [`OcrDialogInput::Start`] arrives
+    /// (after the caller re-reads crop / encodes PNG).
+    Pending,
 }
 
 #[derive(Debug)]
 pub enum OcrDialogInput {
+    /// Begin recognition with PNG bytes prepared immediately before send.
+    Start {
+        image_png: Vec<u8>,
+    },
     RecognitionFinished(Result<String, String>),
     Copy,
     Close,
@@ -37,6 +43,7 @@ enum DialogBody {
 pub struct OcrDialog {
     body: DialogBody,
     cancelled: Arc<AtomicBool>,
+    cancel_tx: Option<oneshot::Sender<()>>,
     window: gtk::Window,
     text_buffer: gtk::TextBuffer,
 }
@@ -155,24 +162,24 @@ impl Component for OcrDialog {
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        let _ = sender;
         let cancelled = Arc::new(AtomicBool::new(false));
         let text_buffer = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
         let mut model = OcrDialog {
             body: DialogBody::Loading,
-            cancelled: cancelled.clone(),
+            cancelled,
+            cancel_tx: None,
             window: root.clone(),
             text_buffer,
         };
         let widgets = view_output!();
 
         match init {
-            OcrDialogInit::Run { image_png } => {
+            OcrDialogInit::Pending => {
+                // Fast path: show not-configured guidance immediately without waiting for encode.
                 let settings = APP_CONFIG.read().ocr().clone();
-                match start_recognition(settings, image_png, cancelled, sender.clone()) {
-                    StartOutcome::NotConfigured(msg) => {
-                        model.body = DialogBody::Error(msg);
-                    }
-                    StartOutcome::Started => {}
+                if let Err(err) = crate::ocr::resolve_settings(&settings) {
+                    model.body = DialogBody::Error(err.dialog_message());
                 }
             }
         }
@@ -185,10 +192,31 @@ impl Component for OcrDialog {
 
     fn update(&mut self, message: Self::Input, sender: ComponentSender<Self>, _root: &Self::Root) {
         match message {
+            OcrDialogInput::Start { image_png } => {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
+                // Already showing not-configured (or another terminal state).
+                if !matches!(self.body, DialogBody::Loading) {
+                    return;
+                }
+
+                let settings = APP_CONFIG.read().ocr().clone();
+                match start_recognition(settings, image_png, self.cancelled.clone(), sender.clone())
+                {
+                    StartOutcome::NotConfigured(msg) => {
+                        self.body = DialogBody::Error(msg);
+                    }
+                    StartOutcome::Started(cancel_tx) => {
+                        self.cancel_tx = Some(cancel_tx);
+                    }
+                }
+            }
             OcrDialogInput::RecognitionFinished(result) => {
                 if self.cancelled.load(Ordering::SeqCst) {
                     return;
                 }
+                self.cancel_tx = None;
                 self.body = match result {
                     Ok(text) => {
                         self.text_buffer.set_text(&text);
@@ -209,6 +237,10 @@ impl Component for OcrDialog {
                     // Already closing (button + window close-request can both fire).
                     return;
                 }
+                // Cancel in-flight HTTP; intentional cancel is not shown as an error.
+                if let Some(cancel_tx) = self.cancel_tx.take() {
+                    let _ = cancel_tx.send(());
+                }
                 self.window.close();
                 let _ = sender.output(OcrDialogOutput::Closed);
             }
@@ -222,7 +254,7 @@ impl Component for OcrDialog {
 
 enum StartOutcome {
     NotConfigured(String),
-    Started,
+    Started(oneshot::Sender<()>),
 }
 
 fn start_recognition(
@@ -236,20 +268,30 @@ fn start_recognition(
         return StartOutcome::NotConfigured(err.dialog_message());
     }
 
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
     relm4::spawn(async move {
         if cancelled.load(Ordering::SeqCst) {
             return;
         }
         let transport = ReqwestTransport::new();
-        let result = recognize_text(&image_png, &settings, &transport).await;
+        let result = recognize_text(&image_png, &settings, &transport, async move {
+            let _ = cancel_rx.await;
+        })
+        .await;
+
         if cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        // Intentional cancel after dismiss must not surface as an error.
+        if matches!(result, Err(OcrError::Cancelled)) {
             return;
         }
         let mapped = result.map_err(|e: OcrError| e.dialog_message());
         sender.input(OcrDialogInput::RecognitionFinished(mapped));
     });
 
-    StartOutcome::Started
+    StartOutcome::Started(cancel_tx)
 }
 
 fn sync_body_widgets(widgets: &OcrDialogWidgets, body: &DialogBody) {
