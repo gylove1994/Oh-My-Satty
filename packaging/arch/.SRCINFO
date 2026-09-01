@@ -1,6 +1,6 @@
 pkgbase = oh-my-satty-git
 	pkgdesc = Modern screenshot annotation tool (Oh-My-Satty fork with OCR)
-	pkgver = 0.21.1.r716.gaf83c02
+	pkgver = 0.21.1.r721.g8592fce
 	pkgrel = 1
 	url = https://github.com/gylove1994/Oh-My-Satty
 	arch = x86_64

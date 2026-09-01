@@ -1,7 +1,7 @@
 # Maintainer: gylove1994
 pkgname=oh-my-satty-git
 _pkgname=Oh-My-Satty
-pkgver=0.21.1.r716.gaf83c02
+pkgver=0.21.1.r721.g8592fce
 pkgrel=1
 pkgdesc='Modern screenshot annotation tool (Oh-My-Satty fork with OCR)'
 arch=('x86_64')
