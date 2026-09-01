@@ -111,13 +111,32 @@ enum WireFormat {
     LayoutParsing,
     /// Local Ollama: `POST /api/generate` with `{model, prompt, images, stream}`.
     OllamaGenerate,
+    /// OpenAI-compatible: `POST /v1/chat/completions` with a vision message.
+    OpenAiChat,
+}
+
+fn looks_like_openai_base(url: &str) -> bool {
+    url.trim().trim_end_matches('/').ends_with("/v1")
 }
 
 fn wire_format(settings: &ResolvedOcrSettings) -> WireFormat {
     if settings.api_url.contains("/api/generate") {
         WireFormat::OllamaGenerate
+    } else if settings.api_url.contains("/chat/completions")
+        || looks_like_openai_base(&settings.api_url)
+    {
+        WireFormat::OpenAiChat
     } else {
         WireFormat::LayoutParsing
+    }
+}
+
+fn request_url(settings: &ResolvedOcrSettings) -> String {
+    let trimmed = settings.api_url.trim().trim_end_matches('/');
+    if wire_format(settings) == WireFormat::OpenAiChat && looks_like_openai_base(trimmed) {
+        format!("{trimmed}/chat/completions")
+    } else {
+        trimmed.to_string()
     }
 }
 
@@ -142,6 +161,22 @@ fn build_request(
             "images": [b64],
             "stream": false,
         }),
+        WireFormat::OpenAiChat => {
+            let file = format!("data:image/png;base64,{b64}");
+            serde_json::json!({
+                "model": settings.model,
+                "stream": false,
+                "max_tokens": 2048,
+                "chat_template_kwargs": {"enable_thinking": false},
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": OLLAMA_OCR_PROMPT},
+                        {"type": "image_url", "image_url": {"url": file}},
+                    ],
+                }],
+            })
+        }
     };
     let body_bytes = serde_json::to_vec(&body)
         .map_err(|e| OcrError::Encode(format!("request JSON encode failed: {e}")))?;
@@ -155,7 +190,7 @@ fn build_request(
     }
 
     Ok(HttpRequest {
-        url: settings.api_url.clone(),
+        url: request_url(settings),
         headers,
         body: body_bytes,
         timeout: settings.timeout,
@@ -379,6 +414,48 @@ mod tests {
             .await
             .expect("success");
         assert_eq!(text, "hello from ollama");
+    }
+
+    #[tokio::test]
+    async fn success_openai_chat_completions_to_plain_text() {
+        let transport = FakeTransport::new(|req| {
+            assert_eq!(req.url, "http://127.0.0.1:8000/v1/chat/completions");
+            assert!(
+                req.headers
+                    .iter()
+                    .any(|(k, v)| k == "Authorization" && v == "Bearer test-key")
+            );
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert_eq!(body["model"], "Qwen3.8");
+            assert_eq!(body["stream"], false);
+            assert_eq!(body["max_tokens"], 2048);
+            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+            let content = body["messages"][0]["content"].as_array().unwrap();
+            assert_eq!(content[0]["type"], "text");
+            assert!(content[0]["text"].as_str().unwrap().contains("文字"));
+            assert_eq!(content[1]["type"], "image_url");
+            let url = content[1]["image_url"]["url"].as_str().unwrap();
+            assert!(url.starts_with("data:image/png;base64,"));
+
+            Ok(HttpResponse {
+                status: 200,
+                body: br#"{"choices":[{"message":{"role":"assistant","content":"\n\nHello from Qwen"}}]}"#
+                    .to_vec(),
+            })
+        });
+
+        let settings = OcrSettings {
+            mode: Some(OcrMode::Selfhosted),
+            api_url: Some("http://127.0.0.1:8000/v1".into()),
+            api_key: Some("test-key".into()),
+            timeout: Some(Duration::from_secs(5)),
+            model: Some("Qwen3.8".into()),
+        };
+
+        let text = recognize_text(&tiny_png(), &settings, &transport, never_cancel())
+            .await
+            .expect("success");
+        assert_eq!(text, "Hello from Qwen");
     }
 
     #[tokio::test]

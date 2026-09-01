@@ -253,6 +253,9 @@ ocr = "o"
 # # Local Ollama (glm-ocr): /api/generate uses Ollama wire format.
 # api-url = "http://127.0.0.1:11434/api/generate"
 # model = "glm-ocr:latest"
+# # OpenAI-compatible (vLLM / etc.): /v1 is rewritten to /v1/chat/completions.
+# # api-url = "http://127.0.0.1:8000/v1"
+# # model = "Qwen3.8"
 # # Or Zhipu-compatible self-hosted layout_parsing:
 # # api-url = "http://127.0.0.1:5002/glmocr/parse"
 # # model = "glm-ocr"
