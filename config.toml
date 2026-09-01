@@ -92,6 +92,8 @@ blur = "u"
 highlight = "g"
 # OCR action shortcut (default: "o"). Set to "" to disable.
 ocr = "o"
+# Pin cropped region as a floating window (default: "n"). Set to "" to disable.
+pin = "n"
 
 # Font to use for text annotations
 [font]

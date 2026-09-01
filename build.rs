@@ -75,6 +75,8 @@ fn main() -> Result<(), io::Error> {
             "resize-large-regular",
             "arrow-counterclockwise-regular",
             "scan-text-regular",
+            "pin-regular",
+            "dismiss-regular",
         ],
     );
 

@@ -23,4 +23,6 @@ icons = [
   "paint-bucket-filled",
   "paint-bucket-regular",
   "scan-text-regular",
+  "pin-regular",
+  "dismiss-regular",
 ]

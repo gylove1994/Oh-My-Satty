@@ -29,6 +29,7 @@ use crate::ocr::{OcrError, PixelCrop, encode_ocr_png};
 use crate::style::Style;
 use crate::tools::{CropTool, Tool, ToolEvent, ToolUpdateResult, Tools, ToolsManager};
 use crate::ui::ocr_dialog::{OcrDialog, OcrDialogInit, OcrDialogInput};
+use crate::ui::pin_window::{PinWindow, PinWindowInit};
 use crate::ui::toolbars::ToolbarEvent;
 use xdg::BaseDirectories;
 
@@ -285,6 +286,7 @@ pub struct SketchBoard {
     /// Original screenshot pixels (annotations ignored for OCR).
     original_image: Pixbuf,
     ocr_dialog: Option<Controller<OcrDialog>>,
+    pin_window: Option<Controller<PinWindow>>,
 }
 
 impl SketchBoard {
@@ -328,7 +330,7 @@ impl SketchBoard {
     }
 
     fn handle_render_result_with_pixbuf(
-        &self,
+        &mut self,
         pix_buf: Option<Pixbuf>,
         actions: Vec<Action>,
         sender: ComponentSender<Self>,
@@ -365,6 +367,11 @@ impl SketchBoard {
                     }
                     return;
                 }
+                Action::Pin => {
+                    if let Some(ref pix_buf) = pix_buf {
+                        self.open_pin_window(pix_buf);
+                    }
+                }
                 _ => (),
             }
 
@@ -382,7 +389,7 @@ impl SketchBoard {
     }
 
     fn handle_render_result(
-        &self,
+        &mut self,
         image: RenderedImage,
         actions: Vec<Action>,
         sender: ComponentSender<Self>,
@@ -390,7 +397,7 @@ impl SketchBoard {
         let needs_pixbuf = actions.iter().any(|action| {
             matches!(
                 action,
-                Action::SaveToClipboard | Action::SaveToFile | Action::SaveToFileAs
+                Action::SaveToClipboard | Action::SaveToFile | Action::SaveToFileAs | Action::Pin
             )
         });
 
@@ -405,6 +412,24 @@ impl SketchBoard {
 
     fn handle_exit(&self) {
         relm4::main_application().quit();
+    }
+
+    fn open_pin_window(&mut self, pix_buf: &Pixbuf) {
+        if self.pin_window.is_some() {
+            return;
+        }
+        if let Some(window) = self.renderer.toplevel_window() {
+            if window.is_fullscreen() {
+                window.unfullscreen();
+            }
+            window.hide();
+        }
+        let controller = PinWindow::builder()
+            .launch(PinWindowInit {
+                pixbuf: pix_buf.clone(),
+            })
+            .detach();
+        self.pin_window = Some(controller);
     }
 
     fn resolve_output_filename(output_filename: &str) -> Option<String> {
@@ -889,6 +914,7 @@ impl SketchBoard {
             ToolbarEvent::Resize => self.handle_resize(),
             ToolbarEvent::OriginalScale => self.handle_original_scale(),
             ToolbarEvent::RunOcr => self.handle_run_ocr(sender),
+            ToolbarEvent::Pin => self.handle_action(&[Action::Pin]),
             /*            ToolbarEvent::CropDimensionsUpdated(dimensions) => {
                 sender
                     .output_sender()
@@ -1033,6 +1059,9 @@ impl SketchBoard {
                     if config.keybinds().ocr() == Some(key) {
                         drop(config);
                         sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::RunOcr));
+                    } else if config.keybinds().pin() == Some(key) {
+                        drop(config);
+                        sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::Pin));
                     } else if let Some(tool) = config.keybinds().get_tool(key) {
                         drop(config);
                         sender.input(SketchBoardInput::ToolbarEvent(ToolbarEvent::ToolSelected(
@@ -1484,6 +1513,7 @@ impl Component for SketchBoard {
             last_saved_filepath: RefCell::new(None),
             original_image: image.clone(),
             ocr_dialog: None,
+            pin_window: None,
         };
 
         let area = &mut model.renderer;

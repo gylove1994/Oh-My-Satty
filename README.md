@@ -100,6 +100,11 @@ Default single-key shortcuts:
 - <kbd>u</kbd>: Blur tool
 - <kbd>g</kbd>: Highlight tool
 - <kbd>o</kbd>: Run OCR (action, not a tool) <sup>NEXTRELEASE</sup>
+- <kbd>n</kbd>: Pin cropped region as a floating window (action, not a tool) <sup>NEXTRELEASE</sup>
+
+### Pin <sup>NEXTRELEASE</sup>
+
+Press <kbd>n</kbd> (configurable via `[keybinds].pin`) to hide the annotation window and show only the cropped region (or the full image if no crop is active) in an undecorated floating window. Close with the top-right button, <kbd>Esc</kbd>, or a double-click. The bottom bar scales the window (scroll or <kbd>+</kbd>/<kbd>-</kbd>) and sets opacity (slider or Shift+scroll).
 
 ### OCR <sup>NEXTRELEASE</sup>
 
@@ -245,6 +250,8 @@ blur = "u"
 highlight = "g"
 # OCR action shortcut (default: "o"). Set to "" to disable.
 ocr = "o"
+# Pin cropped region as a floating window (default: "n"). Set to "" to disable.
+pin = "n"
 
 # GLM-OCR text extraction (optional, NEXTRELEASE). Leave unset/empty so the OCR
 # dialog can guide you; there is no guessed default localhost URL in code.

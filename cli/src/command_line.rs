@@ -238,6 +238,7 @@ pub enum Action {
     SaveToFileAs,
     CopyFilepathToClipboard,
     Exit,
+    Pin,
 }
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]

@@ -54,6 +54,8 @@ pub enum ToolbarEvent {
     OriginalScale,
     /// One-shot OCR action (does not change the active annotation tool).
     RunOcr,
+    /// Pin the cropped (or full) image as a floating window.
+    Pin,
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -250,6 +252,14 @@ impl SimpleComponent for ToolsToolbar {
                 set_icon_name: "scan-text-regular",
                 set_tooltip: "OCR (extract text)",
                 connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::RunOcr);},
+            },
+            gtk::Button {
+                set_focusable: false,
+                set_hexpand: false,
+
+                set_icon_name: "pin-regular",
+                set_tooltip: "Pin cropped region (n)",
+                connect_clicked[sender] => move |_| {sender.output_sender().emit(ToolbarEvent::Pin);},
             },
             gtk::Button {
                 set_focusable: false,

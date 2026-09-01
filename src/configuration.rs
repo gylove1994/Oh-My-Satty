@@ -80,6 +80,8 @@ pub struct Keybinds {
     shortcuts: HashMap<char, Tools>,
     /// OCR is an action, not a `Tools` selection. `None` disables the shortcut.
     ocr: Option<char>,
+    /// Pin is an action, not a `Tools` selection. `None` disables the shortcut.
+    pin: Option<char>,
 }
 
 impl Keybinds {
@@ -90,6 +92,11 @@ impl Keybinds {
     /// Returns the configured OCR shortcut, if enabled.
     pub fn ocr(&self) -> Option<char> {
         self.ocr
+    }
+
+    /// Returns the configured Pin shortcut, if enabled.
+    pub fn pin(&self) -> Option<char> {
+        self.pin
     }
 
     pub fn shortcuts(&self) -> &HashMap<char, Tools> {
@@ -103,9 +110,12 @@ impl Keybinds {
         {
             self.shortcuts.retain(|_, v| *v != tool);
             self.shortcuts.insert(validated_key, tool);
-            // Tool bindings win over the OCR action on the same key.
+            // Tool bindings win over action shortcuts on the same key.
             if self.ocr == Some(validated_key) {
                 self.ocr = None;
+            }
+            if self.pin == Some(validated_key) {
+                self.pin = None;
             }
         }
     }
@@ -125,6 +135,34 @@ impl Keybinds {
         }
     }
 
+    /// Merge Pin action shortcut. Empty string disables; invalid multi-char keeps default.
+    fn update_pin_keybind(&mut self, key: Option<String>) {
+        let Some(key_str) = key else {
+            return;
+        };
+        let trimmed = key_str.trim();
+        if trimmed.is_empty() {
+            self.pin = None;
+            return;
+        }
+        let mut chars = trimmed.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => {
+                self.shortcuts.remove(&c);
+                if self.ocr == Some(c) {
+                    self.ocr = None;
+                }
+                self.pin = Some(c);
+            }
+            _ => {
+                eprintln!(
+                    "Warning: Invalid keybind: 'pin = {}'. Keybinds must be single characters. Using default keybind instead.",
+                    key_str
+                );
+            }
+        }
+    }
+
     /// Merge OCR action shortcut. Empty string disables; invalid multi-char keeps default.
     fn update_ocr_keybind(&mut self, key: Option<String>) {
         let Some(key_str) = key else {
@@ -139,6 +177,9 @@ impl Keybinds {
         match (chars.next(), chars.next()) {
             (Some(c), None) => {
                 self.shortcuts.remove(&c);
+                if self.pin == Some(c) {
+                    self.pin = None;
+                }
                 self.ocr = Some(c);
             }
             _ => {
@@ -164,8 +205,9 @@ impl Keybinds {
         self.update_keybind(file_keybinds.marker, Tools::Marker);
         self.update_keybind(file_keybinds.blur, Tools::Blur);
         self.update_keybind(file_keybinds.highlight, Tools::Highlight);
-        // Apply OCR after tools so an explicit `ocr = "…"` can reclaim a key.
+        // Apply action shortcuts after tools so an explicit bind can reclaim a key.
         self.update_ocr_keybind(file_keybinds.ocr);
+        self.update_pin_keybind(file_keybinds.pin);
     }
 }
 
@@ -187,6 +229,7 @@ impl Default for Keybinds {
         Self {
             shortcuts,
             ocr: Some('o'),
+            pin: Some('n'),
         }
     }
 }
@@ -341,6 +384,7 @@ pub enum Action {
     SaveToFileAs,
     CopyFilepathToClipboard,
     Exit,
+    Pin,
 }
 
 impl From<CommandLineAction> for Action {
@@ -351,6 +395,7 @@ impl From<CommandLineAction> for Action {
             CommandLineAction::SaveToFileAs => Self::SaveToFileAs,
             CommandLineAction::CopyFilepathToClipboard => Self::CopyFilepathToClipboard,
             CommandLineAction::Exit => Self::Exit,
+            CommandLineAction::Pin => Self::Pin,
         }
     }
 }
@@ -892,6 +937,8 @@ struct KeybindsFile {
     highlight: Option<String>,
     /// OCR action shortcut (not a tool). Empty string disables.
     ocr: Option<String>,
+    /// Pin action shortcut (not a tool). Empty string disables.
+    pin: Option<String>,
 }
 
 #[derive(Deserialize)]
